@@ -1,0 +1,22 @@
+{
+  "name": "signage-node-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "pnpm --filter @signage/web dev",
+    "stop": "pkill -f 'vite --port 5174' 2>/dev/null || pkill -f 'apps/web' 2>/dev/null || true",
+    "start:sim": "node tools/server-sim/dist/index.js",
+    "stop:sim": "pkill -f 'server-sim/dist/index.js' 2>/dev/null || true",
+    "dev": "pnpm --filter @signage/web dev",
+    "build": "pnpm --filter @signage/protocol build && pnpm --filter @signage/engine build && pnpm --filter @signage/player-core build && pnpm --filter @signage/web build",
+    "lint": "eslint . --ext .ts,.tsx",
+    "typecheck": "pnpm -r exec tsc --noEmit",
+    "test": "vitest run",
+    "test:contract": "vitest run packages/protocol/test/contract.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,151 @@
+import type {
+  Capabilities,
+  Manifest,
+  NodeState,
+  PinVerifier,
+  Policy,
+  ScreenOrientation,
+  SigningKeyInfo
+} from '@signage/protocol';
+
+export type UserRole = 'admin' | 'contributor' | 'user';
+
+export interface User {
+  id: string;
+  username: string;
+  password_hash: string;
+  role: UserRole;
+  totp_secret?: string | null;
+  totp_enabled: boolean;
+  created_at: number;
+}
+
+export interface Session {
+  id: string;
+  user_id: string;
+  csrf_token: string;
+  expires_at: number;
+}
+
+export interface ScreenGroup {
+  id: string;
+  name: string;
+  description?: string;
+  playlist_id?: string | null;
+  created_at: number;
+}
+
+export interface PlaylistItem {
+  id: string;
+  media_id: string;
+  duration: number; // in seconds
+  priority?: number;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description?: string;
+  items: PlaylistItem[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Screen {
+  id: string;
+  name: string;
+  group_id?: string | null;
+  group_key?: string | null;
+  playlist_id?: string | null;
+  orientation: ScreenOrientation;
+  timezone: string;
+  critical: boolean;
+  device_id?: string | null;
+  status: NodeState;
+  last_heartbeat_at?: number | null;
+  capabilities?: Capabilities | null;
+  pin_verifier?: PinVerifier | null;
+  policy?: Policy | null;
+  root_item_id?: string | null;
+  last_screenshot?: string | null;
+  last_screenshot_at?: number | null;
+  created_at: number;
+}
+
+export interface Device {
+  id: string;
+  public_key: JsonWebKey;
+  token_hash?: string | null;
+  raw_token?: string | null;
+  revoked_at?: number | null;
+  platform: string;
+  mode: string;
+  version: string;
+  capabilities: Capabilities;
+  created_at: number;
+}
+
+export interface Pairing {
+  id: string;
+  code: string;
+  qr_token: string;
+  poll_token: string;
+  device_id: string;
+  expires_at: number;
+  used: boolean;
+  device_token?: string | null;
+}
+
+export interface MediaItem {
+  id: string;
+  name: string;
+  type: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  path: string;
+  thumbnail_path?: string | null;
+  meta: Record<string, any>;
+  created_at: number;
+}
+
+export interface NonceRecord {
+  device_id: string;
+  nonce: string;
+  expires_at: number;
+}
+
+export interface EventRecord {
+  id: string;
+  device_id: string;
+  kind: string;
+  detail: Record<string, any>;
+  ts: number;
+}
+
+export interface ProofOfPlayRecord {
+  id: string;
+  screen_id: string;
+  item_id: string;
+  started_at: number;
+  duration_s: number;
+}
+
+export interface AuditRecord {
+  id: string;
+  user_id: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details: Record<string, any>;
+  ts: number;
+}
+
+export interface PendingCommand {
+  id: string;
+  screen_id: string;
+  device_id: string;
+  payload: any;
+  created_at: number;
+  delivered_at?: number | null;
+}

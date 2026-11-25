@@ -1,0 +1,1 @@
+{"root":["./src/app.ts","./src/index.ts","./src/auth/service.ts","./src/config/index.ts","./src/db/database.ts","./src/db/types.ts","./src/device-auth/middleware.ts","./src/keys/service.ts","./src/manifest/service.ts","./src/media/service.ts","./src/ops/service.ts","./src/pairing/service.ts","./src/realtime/service.ts","./src/updates/service.ts"],"version":"5.9.3"}

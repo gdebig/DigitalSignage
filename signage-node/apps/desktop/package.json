@@ -1,0 +1,19 @@
+{
+  "name": "@signage/desktop",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "dependencies": {
+    "@signage/player-core": "workspace:*",
+    "@signage/protocol": "workspace:*",
+    "@tauri-apps/api": "^2.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^5.4.14"
+  }
+}

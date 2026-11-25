@@ -1,0 +1,20 @@
+{
+  "name": "@signage/server-sim",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@signage/protocol": "workspace:*",
+    "fastify": "^4.28.1",
+    "@fastify/websocket": "^10.0.1",
+    "@fastify/cors": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3"
+  }
+}

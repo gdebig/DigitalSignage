@@ -1,0 +1,124 @@
+import {
+  PIN_MIN_DIGITS,
+  PIN_MAX_FAILED_ATTEMPTS,
+  PIN_LOCKOUT_INITIAL_MINUTES,
+  PIN_PBKDF2_ITERATIONS,
+  base64UrlEncode,
+  base64UrlDecode,
+  type PinVerifier
+} from '@signage/protocol';
+import type { TelemetryManager } from './telemetry.js';
+
+export async function derivePbkdf2Sha256(
+  pin: string,
+  saltBytes: Uint8Array,
+  iterations: number
+): Promise<Uint8Array> {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
+    const enc = new TextEncoder();
+    const keyMaterial = await globalThis.crypto.subtle.importKey(
+      'raw',
+      enc.encode(pin),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveBits']
+    );
+    const derived = await globalThis.crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: saltBytes as any,
+        iterations,
+        hash: 'SHA-256'
+      },
+      keyMaterial,
+      256
+    );
+    return new Uint8Array(derived);
+  }
+  // Node fallback
+  const { pbkdf2Sync } = await import('node:crypto');
+  const derived = pbkdf2Sync(pin, saltBytes, iterations, 32, 'sha256');
+  return new Uint8Array(derived);
+}
+
+export class LockManager {
+  private pinVerifier: PinVerifier | null = null;
+  private failedAttempts = 0;
+  private lockedUntilMs = 0;
+  private currentLockoutMinutes = PIN_LOCKOUT_INITIAL_MINUTES;
+
+  constructor(private telemetry: TelemetryManager) {}
+
+  setPinVerifier(verifier: PinVerifier | null) {
+    this.pinVerifier = verifier;
+  }
+
+  isLockedOut(): boolean {
+    return Date.now() < this.lockedUntilMs;
+  }
+
+  getLockoutRemainingSeconds(): number {
+    if (!this.isLockedOut()) return 0;
+    return Math.ceil((this.lockedUntilMs - Date.now()) / 1000);
+  }
+
+  static async createVerifier(pin: string): Promise<PinVerifier> {
+    if (pin.length < PIN_MIN_DIGITS) {
+      throw new Error(`PIN must be at least ${PIN_MIN_DIGITS} digits`);
+    }
+    const saltBytes = new Uint8Array(16);
+    if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(saltBytes);
+    } else {
+      for (let i = 0; i < 16; i++) saltBytes[i] = Math.floor(Math.random() * 256);
+    }
+    const salt = base64UrlEncode(saltBytes);
+
+    const derived = await derivePbkdf2Sha256(pin, saltBytes, PIN_PBKDF2_ITERATIONS);
+    const hash = base64UrlEncode(derived);
+
+    return {
+      alg: 'pbkdf2-sha256',
+      iter: PIN_PBKDF2_ITERATIONS,
+      salt,
+      hash
+    };
+  }
+
+  async verifyPin(pinInput: string): Promise<boolean> {
+    if (this.isLockedOut()) {
+      return false;
+    }
+
+    if (!this.pinVerifier) {
+      return true;
+    }
+
+    const saltBytes = base64UrlDecode(this.pinVerifier.salt);
+    const derived = await derivePbkdf2Sha256(
+      pinInput,
+      saltBytes,
+      this.pinVerifier.iter
+    );
+    const hash = base64UrlEncode(derived);
+
+    if (hash === this.pinVerifier.hash) {
+      // Success: reset failed attempts
+      this.failedAttempts = 0;
+      this.currentLockoutMinutes = PIN_LOCKOUT_INITIAL_MINUTES;
+      return true;
+    }
+
+    // Failure: increment failed attempts
+    this.failedAttempts++;
+    await this.telemetry.recordEvent('pin_fail', { attempts: this.failedAttempts });
+
+    if (this.failedAttempts >= PIN_MAX_FAILED_ATTEMPTS) {
+      this.lockedUntilMs = Date.now() + this.currentLockoutMinutes * 60 * 1000;
+      // Exponential backoff for subsequent lockouts
+      this.currentLockoutMinutes *= 2;
+    }
+
+    return false;
+  }
+}

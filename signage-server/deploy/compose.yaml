@@ -1,0 +1,101 @@
+name: digital-signage
+
+services:
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      - ../apps/cms/dist:/srv/cms:ro
+      - storage_media:/srv/media:ro
+    networks:
+      - edge
+      - core
+    depends_on:
+      app:
+        condition: service_healthy
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      HOST: 0.0.0.0
+      NODE_ENV: production
+      DATABASE_URL: postgres://signage:signage_secret_pwd@db:5432/signagedb
+      STORAGE_DIR: /app/data
+      COOKIE_SECRET: ${COOKIE_SECRET}
+      ROOT_CA_FINGERPRINT: ${ROOT_CA_FINGERPRINT}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-Admin123456!}
+    volumes:
+      - storage_data:/app/data
+      - storage_media:/app/data/media
+    networks:
+      - core
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    command: ["node", "dist/worker.js"]
+    environment:
+      DATABASE_URL: postgres://signage:signage_secret_pwd@db:5432/signagedb
+      STORAGE_DIR: /app/data
+    volumes:
+      - storage_data:/app/data
+      - storage_media:/app/data/media
+    networks:
+      - core
+      - egress-terbatas
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: signage
+      POSTGRES_PASSWORD: signage_secret_pwd
+      POSTGRES_DB: signagedb
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ../apps/server/src/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    networks:
+      - core
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U signage -d signagedb"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+networks:
+  edge:
+    driver: bridge
+  core:
+    internal: true
+  egress-terbatas:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  db_data:
+  storage_data:
+  storage_media:

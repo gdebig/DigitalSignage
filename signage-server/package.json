@@ -1,0 +1,27 @@
+{
+  "name": "signage-server-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node apps/server/dist/index.js",
+    "stop": "pkill -f 'node apps/server/dist/index.js' 2>/dev/null || true",
+    "start:prod": "docker compose -f deploy/compose.yaml up -d",
+    "stop:prod": "docker compose -f deploy/compose.yaml down",
+    "start:cms": "pnpm --filter @signage/cms dev",
+    "dev": "pnpm --filter @signage/server dev",
+    "build": "pnpm --filter @signage/protocol build && pnpm --filter @signage/engine build && pnpm --filter @signage/server build && pnpm --filter @signage/cms build",
+    "lint": "eslint . --ext .ts,.tsx",
+    "typecheck": "pnpm -r exec tsc --noEmit",
+    "test": "vitest run",
+    "test:contract": "vitest run packages/protocol/test/contract.test.ts",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  }
+}

@@ -1,0 +1,48 @@
+{
+    local_certs
+}
+
+:80 {
+    redir https://{host}{uri} permanent
+}
+
+:443 {
+    tls internal {
+        on_demand
+    }
+
+    # Security headers
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    # API and Player routes
+    @api path /api/* /updates/* /healthz /metrics
+    handle @api {
+        reverse_proxy app:3000
+    }
+
+    # WebSocket connection
+    @ws path /ws/*
+    handle @ws {
+        reverse_proxy app:3000
+    }
+
+    # SSE fallback
+    @sse path /events
+    handle @sse {
+        reverse_proxy app:3000 {
+            flush_interval -1
+        }
+    }
+
+    # CMS Admin SPA
+    handle {
+        root * /srv/cms
+        try_files {path} /index.html
+        file_server
+    }
+}

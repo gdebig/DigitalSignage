@@ -1,0 +1,198 @@
+import { z } from 'zod';
+export const screenOrientationSchema = z.enum(['landscape', 'portrait']);
+export const nodeStateSchema = z.enum(['playing', 'locked', 'offline', 'emergency', 'frozen']);
+export const commandKindSchema = z.enum([
+    'cmd.reload',
+    'cmd.restart',
+    'cmd.screenshot',
+    'cmd.freeze',
+    'cmd.logs',
+    'cmd.check',
+    'cmd.rename',
+    'cmd.reset',
+    'cmd.migrate'
+]);
+export const eventKindSchema = z.enum([
+    'fullscreen_exit',
+    'pin_fail',
+    'asset_fail',
+    'crash',
+    'net_change',
+    'manifest_reject',
+    'entry_skipped',
+    'clock_skew',
+    'update_fail'
+]);
+export const capabilitiesSchema = z.object({
+    codecs: z.array(z.string()),
+    max_resolution: z.tuple([z.number(), z.number()]),
+    audio_out: z.enum(['hdmi', 'analog', 'none']),
+    hls: z.boolean(),
+    webrtc: z.boolean(),
+    service_worker: z.boolean(),
+    wake_lock: z.boolean(),
+    mediacaps: z.record(z.string())
+});
+export const wsEnvelopeSchema = z.object({
+    v: z.number().int().min(1),
+    t: z.string().min(1),
+    id: z.string().uuid().or(z.string().min(1)),
+    ts: z.number().int().positive(),
+    p: z.any()
+});
+export const helloPayloadSchema = z.object({
+    device_id: z.string().min(1),
+    ts: z.number().int().positive(),
+    nonce: z.string().min(1),
+    sig: z.string().min(1),
+    player_version: z.string().min(1),
+    platform: z.string().min(1),
+    mode: z.string().min(1),
+    capabilities: capabilitiesSchema
+});
+export const welcomePayloadSchema = z.object({
+    server_time: z.number().int().positive(),
+    heartbeat_s: z.number().int().positive(),
+    manifest_version: z.string().min(1)
+});
+export const statusPayloadSchema = z.object({
+    state: nodeStateSchema,
+    now_playing: z.string().nullable(),
+    free_bytes: z.number().int().nonnegative(),
+    failed_assets: z.array(z.string())
+});
+export const heartbeatPayloadSchema = z.object({
+    state: nodeStateSchema,
+    manifest_version: z.string().min(1),
+    app_version: z.string().min(1),
+    now_playing: z.string().nullable(),
+    free_bytes: z.number().int().nonnegative(),
+    cpu: z.number().min(0).max(100),
+    mem: z.number().min(0).max(100),
+    error_count: z.number().int().nonnegative(),
+    mode: z.string().min(1),
+    uptime_s: z.number().int().nonnegative()
+});
+export const ackPayloadSchema = z.object({
+    server_time: z.number().int().positive().optional(),
+    manifest_version: z.string().optional(),
+    cmd_pending: z.boolean().optional()
+});
+export const manifestChangedPayloadSchema = z.object({
+    version: z.string().min(1)
+});
+export const commandPayloadSchema = z.object({
+    cmd: commandKindSchema,
+    params: z.record(z.any()).optional(),
+    sig: z.object({
+        kid: z.string().min(1),
+        alg: z.literal('ES256'),
+        value: z.string().min(1)
+    })
+});
+export const eventPayloadSchema = z.object({
+    kind: eventKindSchema,
+    detail: z.record(z.any())
+});
+export const byePayloadSchema = z.object({
+    reason: z.enum(['revoked', 'frozen', 'upgrade'])
+});
+export const pinVerifierSchema = z.object({
+    alg: z.literal('pbkdf2-sha256'),
+    iter: z.number().int().min(10000),
+    salt: z.string().min(1),
+    hash: z.string().min(1)
+});
+export const policySchema = z.object({
+    domain_allowlist: z.array(z.string()),
+    heartbeat_s: z.number().int().positive(),
+    download_parallel: z.number().int().positive(),
+    download_window: z
+        .object({
+        start: z.string(),
+        end: z.string()
+    })
+        .nullable(),
+    volume: z.number().min(0).max(100),
+    free_space_min: z.string().min(1)
+});
+export const manifestAssetSchema = z.object({
+    url: z.string().min(1),
+    size: z.number().int().nonnegative(),
+    sha256: z.string().length(64),
+    mime: z.string().min(1)
+});
+export const manifestItemScheduleSchema = z.object({
+    rrule: z.string().optional(),
+    start: z.string().optional(),
+    end: z.string().optional()
+});
+export const manifestItemSchema = z.object({
+    id: z.string().min(1),
+    type: z.enum([
+        'image',
+        'video',
+        'animation',
+        'web',
+        'youtube',
+        'hls',
+        'widget',
+        'doc',
+        'playlist'
+    ]),
+    duration: z.number().positive().optional(),
+    asset_id: z.string().optional(),
+    url: z.string().optional(),
+    priority: z.number().int(),
+    schedule: manifestItemScheduleSchema.optional(),
+    target: z.record(z.any()).optional(),
+    children: z.array(z.string()).optional(),
+    meta: z.record(z.any()).optional()
+});
+export const signingKeyInfoSchema = z.object({
+    kid: z.string().min(1),
+    jwk: z.record(z.any())
+});
+export const manifestSchema = z.object({
+    version: z.string().min(1),
+    screen: z.object({
+        name: z.string(),
+        orientation: screenOrientationSchema,
+        timezone: z.string()
+    }),
+    root: z.string().min(1),
+    items: z.record(manifestItemSchema),
+    assets: z.record(manifestAssetSchema),
+    pin_verifier: pinVerifierSchema,
+    policy: policySchema,
+    keys: z.array(signingKeyInfoSchema),
+    sig: z.object({
+        kid: z.string().min(1),
+        alg: z.literal('ES256'),
+        value: z.string().min(1)
+    })
+});
+export const updatesResponseSchema = z.object({
+    version: z.string().min(1),
+    notes: z.string(),
+    pub_date: z.string(),
+    url: z.string().url(),
+    signature: z.string().min(1)
+});
+export const pairingRegisterRequestSchema = z.object({
+    node_name: z.string().min(1),
+    pin_verifier: pinVerifierSchema,
+    public_key: z.record(z.any()),
+    platform: z.string().min(1),
+    mode: z.string().min(1),
+    version: z.string().min(1),
+    capabilities: capabilitiesSchema
+});
+export const pairingRegisterResponseSchema = z.object({
+    device_id: z.string().uuid().or(z.string().min(1)),
+    pairing_code: z.string().length(6),
+    qr_token: z.string().min(1),
+    poll_token: z.string().min(1),
+    expires_in: z.number().int().positive()
+});
+//# sourceMappingURL=schemas.js.map
