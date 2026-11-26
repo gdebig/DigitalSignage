@@ -9,7 +9,7 @@ export declare function base64UrlEncode(buffer: Uint8Array): string;
  */
 export declare function base64UrlDecode(str: string): Uint8Array;
 /**
- * SHA-256 hex digest
+ * SHA-256 hex digest (synchronous, universal for Node and Browser)
  */
 export declare function hashSha256Hex(data: string | Uint8Array): string;
 /**

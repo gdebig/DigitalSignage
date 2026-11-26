@@ -82,21 +82,134 @@ signage-node/
 ## 3. Persyaratan Sistem & Dependensi
 
 ### Persyaratan Lingkungan (Environment):
-* **Node.js**: Versi **22 LTS** (`>= 22.0.0`).
-* **Package Manager**: **pnpm** versi **10 / 11 / 12**.
-* **Rust**: Versi `>= 1.75` (hanya diperlukan jika mengompilasi shell desktop Tauri di Windows/Linux).
-* **Android SDK**: Android Studio & SDK API Level 29+ (hanya jika mengompilasi APK Android).
-* **Perangkat Layar**: Monitor 46" 16:9, audio via HDMI, keyboard fisik sementara untuk memasukkan PIN/Setup.
+* **Node.js**: Versi **20.x LTS** atau **22.x LTS** (`>= 20.0.0`).
+* **Package Manager**: **npm** (bawaan Node.js) atau **pnpm** (versi 9/10/12).
+* **Perangkat Layar**: Monitor display 16:9 (1080p Full HD atau 4K), audio via HDMI, keyboard fisik sementara untuk memasukkan PIN/Setup.
+* **Peramban Kiosk**: Google Chrome, Chromium, Firefox, atau Microsoft Edge versi stabil.
 
-### Dependensi Pustaka:
-* **Core**: `@signage/protocol`, `@signage/engine`, `ws`.
-* **Testing**: `vitest`, `typescript`.
-* **Web Shell**: `vite`.
-* **Desktop Shell (Rust)**: `tauri 2.0`, `rustls 0.23`, `rusqlite 0.31`, `p256 0.13`, `keyring 2.3`.
+### Rincian Pustaka Dependensi (Libraries):
+* **Kriptografi Universal (Non-Secure Context Tolerant)**:
+  * `@noble/curves` (^2.4.0): Implementasi pure JavaScript untuk kurva eliptik NIST P-256 (secp256r1). Menghasilkan penandatanganan REST P1363 dan verifikasi kunci tanpa ketergantungan pada WebCrypto context.
+  * `@noble/hashes` (^2.4.0): Implementasi pure JavaScript untuk SHA-256 dan penurunan PIN PBKDF2 (600.000 iterasi).
+* **Core & Player Engine**:
+  * `@signage/protocol` & `@signage/engine`: Kontrak protokol dan evaluasi jadwal RRULE.
+* **Penyimpanan Lokal (Offline Cache)**:
+  * IndexedDB W3C (`SignageAssetsDB`): Penyimpanan aset video/gambar secara permanen ke hard drive/flash storage lokal dalam format Blob.
+* **Tooling & Bundler**:
+  * `vite` (^5.4.14), `typescript` (^5.7.3), `vitest` (^2.1.8).
 
 ---
 
-## 4. Konfigurasi Aplikasi (Player Config)
+## 4. Panduan Instalasi Dependensi Berdasarkan Platform OS
+
+### A. Linux (Ubuntu, Debian, Fedora, Raspberry Pi OS)
+
+#### 1. Ubuntu / Debian / Raspberry Pi OS (Raspbian Bookworm 64-bit):
+```bash
+sudo apt update && sudo apt install -y curl git
+# Pasang Node.js LTS
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs chromium-browser
+```
+*(Catatan: Untuk Raspberry Pi 4 atau 5, pastikan menggunakan OS 64-bit agar decoding video berjalan optimal).*
+
+#### 2. Fedora / Red Hat Enterprise Linux:
+```bash
+sudo dnf install -y curl git
+sudo dnf module install -y nodejs:20/common # atau pasang nodejs 22
+sudo dnf install -y chromium
+```
+
+#### 3. Instal Dependensi Proyek:
+```bash
+cd signage-node
+npm install
+# Atau jika menggunakan pnpm: pnpm install
+```
+
+---
+
+### B. Microsoft Windows (Windows 10 / 11 / Windows IoT Enterprise)
+1. Unduh dan pasang **Node.js LTS** dari [nodejs.org](https://nodejs.org/).
+2. Buka **Command Prompt (cmd)** atau **PowerShell**:
+   ```powershell
+   cd \path\to\DigitalSignage\signage-node
+   npm install
+   # Atau jika menggunakan pnpm: pnpm install
+   ```
+
+---
+
+### C. Apple macOS (Intel & Apple Silicon M1/M2/M3)
+1. Pasang Node.js menggunakan Homebrew atau installer resmi:
+   ```bash
+   brew install node@22
+   ```
+2. Instal dependensi:
+   ```bash
+   cd /path/to/DigitalSignage/signage-node
+   npm install
+   # Atau jika menggunakan pnpm: pnpm install
+   ```
+
+---
+
+## 5. Panduan Menjalankan & Menghentikan Aplikasi (Run & Stop)
+
+### A. Menjalankan Web Player Menggunakan Perintah `npm` (Semua Platform)
+
+1. **Build Produksi**:
+   ```bash
+   cd signage-node
+   npm run build
+   ```
+2. **Memulai Web Player**:
+   ```bash
+   npm start
+   ```
+   * *Web Player akan aktif di:* `http://localhost:5174` (atau `http://<IP_KOMPUTER>:5174`).
+
+3. **Menjalankan Mode Kiosk Layar Penuh Otomatis**:
+   * **Ubuntu / Debian / Raspberry Pi OS**:
+     ```bash
+     google-chrome --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
+     # Atau jika menggunakan chromium:
+     chromium-browser --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
+     ```
+   * **Microsoft Windows (Command Prompt / Shortcut)**:
+     ```cmd
+     chrome.exe --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
+     ```
+   * **Apple macOS**:
+     ```bash
+     /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
+     ```
+   *(Parameter `--autoplay-policy=no-user-gesture-required` menjamin seluruh tayangan video langsung memutar audio aktif sejak detik pertama).*
+
+---
+
+### B. Cara Menghentikan Web Player (Stop Service)
+
+#### 1. Jika Berjalan di Terminal Aktif:
+* Tekan kombinasi tombol **`Ctrl + C`**.
+
+#### 2. Jika Berjalan di Latar Belakang (Background Service):
+* **Linux (Ubuntu, Fedora, Raspberry Pi) / macOS**:
+  ```bash
+  npm run stop
+  # Atau perintah manual:
+  pkill -f 'vite --port 5174' 2>/dev/null || pkill -f 'apps/web' 2>/dev/null || true
+  ```
+* **Microsoft Windows (PowerShell)**:
+  ```powershell
+  Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*apps/web*" } | Stop-Process -Force
+  ```
+* **Menutup Jendela Kiosk Chrome**:
+  * Hubungkan keyboard fisik dan tekan tombol **`Alt + F4`** (Linux/Windows) atau **`Cmd + Q`** (macOS).
+
+---
+
+## 6. Konfigurasi Aplikasi (Player Config)
 
 Pada boot pertama (layar Setup), teknisi memasukkan parameter provisioning berikut:
 
@@ -160,8 +273,64 @@ Jika server asli belum dinyalakan, gunakan simulator bawaan untuk pengujian:
 
 ---
 
-### C. Menjalankan & Menghentikan Shell Desktop Tauri (Kiosk Windows / Ubuntu)
+### C. Menjalankan & Menghentikan Shell Desktop Tauri (Kiosk Windows / Ubuntu / macOS)
 
+#### Prasyarat Sistem untuk Tauri 2 (`pnpm tauri dev` / `pnpm tauri build`):
+Tauri membutuhkan Rust compiler (`cargo`, `rustc`) dan pustaka pengembangan sistem C/GUI pada masing-masing sistem operasi:
+
+1. **Rust Toolchain (Wajib untuk Semua OS)**:
+   * Instal melalui `rustup`:
+     ```bash
+     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+     source "$HOME/.cargo/env"
+     ```
+   * Verifikasi instalasi:
+     ```bash
+     cargo --version
+     rustc --version
+     ```
+
+2. **Linux (Ubuntu / Debian)**:
+   * Instal paket dependensi sistem GTK3, WebKit2GTK, GStreamer multimedia codecs, dan SSL:
+     ```bash
+     sudo apt update && sudo apt install -y \
+       build-essential \
+       curl \
+       wget \
+       file \
+       libssl-dev \
+       libgtk-3-dev \
+       libwebkit2gtk-4.1-dev \
+       libayatana-appindicator3-dev \
+       librsvg2-dev \
+       gstreamer1.0-plugins-base \
+       gstreamer1.0-plugins-good \
+       gstreamer1.0-plugins-bad \
+       gstreamer1.0-plugins-ugly \
+       gstreamer1.0-libav \
+       gstreamer1.0-gl \
+       gstreamer1.0-vaapi
+     ```
+   *(Catatan: Paket `gstreamer1.0-plugins-bad` wajib dipasang agar WebKit2GTK dapat memproses WebVTT subtitle encoder dan parsing stream video lanjutan tanpa degradasi).*
+
+3. **Microsoft Windows**:
+   * **Microsoft Visual Studio C++ Build Tools**:
+     Unduh dan pasang Visual Studio Installer (pilih workload *"Desktop development with C++"*).
+   * **WebView2 Runtime**:
+     Bawaan pada Windows 10 & 11 (Evergreen Bootstrapper).
+   * **Rust Windows MSVC**:
+     Jalankan `rustup default stable-x86_64-pc-windows-msvc`.
+
+4. **Apple macOS**:
+   * **Xcode Command Line Tools**:
+     ```bash
+     xcode-select --install
+     ```
+   * Rust via `rustup` (`rustup default stable`).
+
+---
+
+#### Menjalankan Desktop Shell:
 1. **Memulai Desktop Shell (Mode Pengembangan)**:
    ```bash
    cd apps/desktop

@@ -8,6 +8,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@noble/curves": "^2.4.0",
     "@signage/player-core": "workspace:*",
     "@signage/protocol": "workspace:*"
   },

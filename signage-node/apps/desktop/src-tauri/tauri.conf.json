@@ -4,8 +4,10 @@
   "version": "1.0.0",
   "identifier": "org.signage.node",
   "build": {
-    "frontendDist": "../dist",
-    "devUrl": "http://localhost:5173"
+    "beforeDevCommand": "pnpm --filter @signage/web dev",
+    "beforeBuildCommand": "pnpm --filter @signage/web build",
+    "frontendDist": "../../web/dist",
+    "devUrl": "http://localhost:5174"
   },
   "app": {
     "windows": [

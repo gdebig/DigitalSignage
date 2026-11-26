@@ -5,7 +5,10 @@ interface User {
   id: string;
   username: string;
   role: string;
+  name?: string;
+  email?: string;
   totp_enabled: boolean;
+  created_at?: number;
 }
 
 interface ScreenGroup {
@@ -55,12 +58,53 @@ interface MediaItem {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'screens' | 'groups' | 'playlists' | 'media' | 'audit' | 'settings'>('screens');
+  const [tab, setTab] = useState<'screens' | 'groups' | 'playlists' | 'media' | 'audit' | 'settings' | 'users'>('screens');
 
-  // Login form state
+  // Login & Register form state
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('Admin123456!');
   const [loginError, setLoginError] = useState('');
+  const [isRegisterMode, setIsRegisterMode] = useState(false);
+  const [regUsername, setRegUsername] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [regName, setRegName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regError, setRegError] = useState('');
+
+  // Captcha state
+  const [captchaId, setCaptchaId] = useState('');
+  const [captchaSvg, setCaptchaSvg] = useState('');
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaLoading, setCaptchaLoading] = useState(false);
+
+  // Profile modal state
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [profileName, setProfileName] = useState('');
+  const [profileEmail, setProfileEmail] = useState('');
+  const [profileUsername, setProfileUsername] = useState('');
+  const [profileCurrentPassword, setProfileCurrentPassword] = useState('');
+  const [profileNewPassword, setProfileNewPassword] = useState('');
+  const [profileConfirmPassword, setProfileConfirmPassword] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [profileSuccess, setProfileSuccess] = useState('');
+
+  // Admin User Management state
+  const [usersList, setUsersList] = useState<User[]>([]);
+  const [userModalOpen, setUserModalOpen] = useState(false);
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [userFormUsername, setUserFormUsername] = useState('');
+  const [userFormPassword, setUserFormPassword] = useState('');
+  const [userFormRole, setUserFormRole] = useState<'admin' | 'contributor'>('contributor');
+  const [userFormName, setUserFormName] = useState('');
+  const [userFormEmail, setUserFormEmail] = useState('');
+  const [userModalError, setUserModalError] = useState('');
+
+  // Admin Reset Password Modal
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetTargetUser, setResetTargetUser] = useState<User | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetModalError, setResetModalError] = useState('');
 
   // Data state
   const [screens, setScreens] = useState<Screen[]>([]);
@@ -112,17 +156,36 @@ export default function App() {
     checkAuth();
   }, []);
 
+  async function fetchCaptcha() {
+    setCaptchaLoading(true);
+    try {
+      const res = await apiFetch('/api/v1/auth/captcha');
+      setCaptchaId(res.captcha_id || res.id);
+      setCaptchaSvg(res.captcha_svg || res.svg);
+      setCaptchaAnswer('');
+    } catch (e) {
+      console.warn('Gagal memuat captcha:', e);
+    } finally {
+      setCaptchaLoading(false);
+    }
+  }
+
   async function checkAuth() {
     try {
       const data = await apiFetch('/api/v1/auth/me');
       if (data && data.user) {
         setCurrentUser(data.user);
         loadDashboardData();
+        if (data.user.role === 'admin') {
+          loadUsers();
+        }
       } else {
         setCurrentUser(null);
+        fetchCaptcha();
       }
     } catch {
       setCurrentUser(null);
+      fetchCaptcha();
     } finally {
       setLoading(false);
     }
@@ -147,18 +210,81 @@ export default function App() {
     }
   }
 
+  async function loadUsers() {
+    try {
+      const data = await apiFetch('/api/v1/users');
+      setUsersList(data);
+    } catch (e) {
+      console.warn('Gagal memuat daftar pengguna:', e);
+    }
+  }
+
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setLoginError('');
+    if (!captchaAnswer.trim()) {
+      setLoginError('Kode Captcha wajib diisi!');
+      return;
+    }
     try {
       const res = await apiFetch('/api/v1/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify({
+          username,
+          password,
+          captcha_id: captchaId,
+          captcha_answer: captchaAnswer.trim()
+        })
       });
       setCurrentUser(res.user);
       loadDashboardData();
+      if (res.user.role === 'admin') {
+        loadUsers();
+      }
     } catch (err: any) {
       setLoginError(err.message || 'Gagal masuk');
+      fetchCaptcha();
+    }
+  }
+
+  async function handleRegister(e: React.FormEvent) {
+    e.preventDefault();
+    setRegError('');
+    if (!regUsername.trim()) {
+      setRegError('Username wajib diisi!');
+      return;
+    }
+    if (regPassword.length < 6) {
+      setRegError('Kata sandi minimal 6 karakter!');
+      return;
+    }
+    if (regPassword !== regConfirmPassword) {
+      setRegError('Konfirmasi kata sandi tidak cocok!');
+      return;
+    }
+    if (!captchaAnswer.trim()) {
+      setRegError('Kode Captcha wajib diisi!');
+      return;
+    }
+
+    try {
+      const res = await apiFetch('/api/v1/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: regUsername.trim(),
+          password: regPassword,
+          name: regName.trim() || regUsername.trim(),
+          email: regEmail.trim(),
+          captcha_id: captchaId,
+          captcha_answer: captchaAnswer.trim()
+        })
+      });
+      alert('Registrasi akun berhasil! Selamat datang di CMS Digital Signage.');
+      setCurrentUser(res.user);
+      loadDashboardData();
+    } catch (err: any) {
+      setRegError(err.message || 'Registrasi gagal');
+      fetchCaptcha();
     }
   }
 
@@ -169,6 +295,171 @@ export default function App() {
       console.warn('Logout notification error:', e);
     } finally {
       setCurrentUser(null);
+      fetchCaptcha();
+    }
+  }
+
+  // --- PROFILE MANAGEMENT ---
+  function openProfileModal() {
+    if (!currentUser) return;
+    setProfileName(currentUser.name || currentUser.username);
+    setProfileEmail(currentUser.email || '');
+    setProfileUsername(currentUser.username);
+    setProfileCurrentPassword('');
+    setProfileNewPassword('');
+    setProfileConfirmPassword('');
+    setProfileError('');
+    setProfileSuccess('');
+    setProfileModalOpen(true);
+  }
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setProfileError('');
+    setProfileSuccess('');
+
+    if (profileNewPassword) {
+      if (!profileCurrentPassword) {
+        setProfileError('Kata sandi saat ini wajib diisi untuk mengubah kata sandi');
+        return;
+      }
+      if (profileNewPassword.length < 6) {
+        setProfileError('Kata sandi baru minimal 6 karakter');
+        return;
+      }
+      if (profileNewPassword !== profileConfirmPassword) {
+        setProfileError('Konfirmasi kata sandi baru tidak cocok');
+        return;
+      }
+    }
+
+    try {
+      const res = await apiFetch('/api/v1/auth/profile', {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: profileName.trim(),
+          email: profileEmail.trim(),
+          username: profileUsername.trim(),
+          current_password: profileCurrentPassword || undefined,
+          new_password: profileNewPassword || undefined
+        })
+      });
+      setCurrentUser(res.user);
+      setProfileSuccess('Profil dan kata sandi berhasil diperbarui!');
+      setProfileCurrentPassword('');
+      setProfileNewPassword('');
+      setProfileConfirmPassword('');
+      setTimeout(() => {
+        setProfileModalOpen(false);
+      }, 1200);
+    } catch (err: any) {
+      setProfileError(err.message || 'Gagal memperbarui profil');
+    }
+  }
+
+  // --- ADMIN USER MANAGEMENT ---
+  function openCreateUserModal() {
+    setEditingUserId(null);
+    setUserFormUsername('');
+    setUserFormPassword('');
+    setUserFormRole('contributor');
+    setUserFormName('');
+    setUserFormEmail('');
+    setUserModalError('');
+    setUserModalOpen(true);
+  }
+
+  function openEditUserModal(user: User) {
+    setEditingUserId(user.id);
+    setUserFormUsername(user.username);
+    setUserFormPassword('');
+    setUserFormRole((user.role === 'admin' ? 'admin' : 'contributor'));
+    setUserFormName(user.name || user.username);
+    setUserFormEmail(user.email || '');
+    setUserModalError('');
+    setUserModalOpen(true);
+  }
+
+  async function handleSaveUser(e: React.FormEvent) {
+    e.preventDefault();
+    setUserModalError('');
+
+    if (!userFormUsername.trim()) {
+      setUserModalError('Username wajib diisi');
+      return;
+    }
+
+    try {
+      if (editingUserId) {
+        await apiFetch(`/api/v1/users/${editingUserId}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            username: userFormUsername.trim(),
+            name: userFormName.trim(),
+            email: userFormEmail.trim(),
+            role: userFormRole
+          })
+        });
+      } else {
+        if (!userFormPassword || userFormPassword.length < 6) {
+          setUserModalError('Kata sandi awal wajib diisi minimal 6 karakter');
+          return;
+        }
+        await apiFetch('/api/v1/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: userFormUsername.trim(),
+            password: userFormPassword,
+            role: userFormRole,
+            name: userFormName.trim(),
+            email: userFormEmail.trim()
+          })
+        });
+      }
+      setUserModalOpen(false);
+      loadUsers();
+    } catch (err: any) {
+      setUserModalError(err.message || 'Gagal menyimpan data pengguna');
+    }
+  }
+
+  async function handleDeleteUser(user: User) {
+    if (!confirm(`Hapus akun pengguna "${user.username}" (${user.role})? Tindakan ini tidak dapat dibatalkan.`)) return;
+    try {
+      await apiFetch(`/api/v1/users/${user.id}`, { method: 'DELETE' });
+      alert(`User "${user.username}" berhasil dihapus.`);
+      loadUsers();
+    } catch (err: any) {
+      alert(`Gagal menghapus user: ${err.message}`);
+    }
+  }
+
+  function openResetPasswordModal(user: User) {
+    setResetTargetUser(user);
+    setResetNewPassword('');
+    setResetModalError('');
+    setResetModalOpen(true);
+  }
+
+  async function handleResetPasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetTargetUser) return;
+    setResetModalError('');
+
+    if (!resetNewPassword || resetNewPassword.length < 6) {
+      setResetModalError('Kata sandi baru minimal 6 karakter');
+      return;
+    }
+
+    try {
+      await apiFetch(`/api/v1/users/${resetTargetUser.id}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ new_password: resetNewPassword })
+      });
+      alert(`Kata sandi untuk pengguna "${resetTargetUser.username}" berhasil di-reset! Pengguna dapat langsung login dengan kata sandi baru.`);
+      setResetModalOpen(false);
+    } catch (err: any) {
+      setResetModalError(err.message || 'Gagal mereset kata sandi');
     }
   }
 
@@ -564,39 +855,239 @@ export default function App() {
 
   if (!currentUser) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '100vh', background: '#0f172a' }}>
-        <form onSubmit={handleLogin} style={{ background: '#1e293b', padding: '2.5rem', borderRadius: '8px', width: '380px', border: '1px solid #334155' }}>
-          <h2 style={{ marginBottom: '1.5rem', color: '#38bdf8', textAlign: 'center' }}>CMS Digital Signage</h2>
-          {loginError && <div style={{ color: '#ef4444', marginBottom: '1rem', fontSize: '0.9rem', background: 'rgba(239,68,68,0.1)', padding: '0.5rem', borderRadius: '4px' }}>{loginError}</div>}
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={{ display: 'block', marginBottom: '0.4rem', fontSize: '0.85rem', color: '#94a3b8' }}>Username</label>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
-            />
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '100vh', background: '#0f172a', padding: '1.5rem' }}>
+        <div style={{ background: '#1e293b', padding: '2.5rem', borderRadius: '8px', width: '420px', border: '1px solid #334155', boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.5)' }}>
+          <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
+            <span style={{ fontSize: '2.5rem' }}>📺</span>
+            <h2 style={{ color: '#38bdf8', marginTop: '0.5rem', fontSize: '1.5rem' }}>CMS Digital Signage</h2>
+            <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginTop: '0.2rem' }}>Pusat Kontrol Layar & Manajemen Konten</p>
           </div>
-          <div style={{ marginBottom: '1.5rem' }}>
-            <label style={{ display: 'block', marginBottom: '0.4rem', fontSize: '0.85rem', color: '#94a3b8' }}>Kata Sandi</label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
-            />
+
+          {/* Switcher Tab */}
+          <div style={{ display: 'flex', background: '#0f172a', borderRadius: '6px', padding: '0.25rem', marginBottom: '1.5rem', border: '1px solid #334155' }}>
+            <button
+              type="button"
+              onClick={() => { setIsRegisterMode(false); setLoginError(''); setRegError(''); }}
+              style={{
+                flex: 1,
+                padding: '0.5rem',
+                border: 'none',
+                borderRadius: '4px',
+                background: !isRegisterMode ? '#0284c7' : 'transparent',
+                color: '#fff',
+                fontWeight: !isRegisterMode ? 'bold' : 'normal',
+                cursor: 'pointer',
+                fontSize: '0.85rem'
+              }}
+            >
+              Masuk (Login)
+            </button>
+            <button
+              type="button"
+              onClick={() => { setIsRegisterMode(true); setLoginError(''); setRegError(''); }}
+              style={{
+                flex: 1,
+                padding: '0.5rem',
+                border: 'none',
+                borderRadius: '4px',
+                background: isRegisterMode ? '#0284c7' : 'transparent',
+                color: '#fff',
+                fontWeight: isRegisterMode ? 'bold' : 'normal',
+                cursor: 'pointer',
+                fontSize: '0.85rem'
+              }}
+            >
+              Daftar Pengguna Baru
+            </button>
           </div>
-          <button
-            type="submit"
-            style={{ width: '100%', padding: '0.75rem', background: '#38bdf8', color: '#0f172a', border: 'none', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer' }}
-          >
-            Masuk
-          </button>
-          <div style={{ marginTop: '1rem', padding: '0.6rem', background: '#0f172a', borderRadius: '4px', border: '1px solid #334155', textAlign: 'center', fontSize: '0.8rem', color: '#94a3b8' }}>
-            Kredensial bawaan:<br />
-            Username: <strong style={{ color: '#38bdf8' }}>admin</strong> | Password: <strong style={{ color: '#38bdf8' }}>Admin123456!</strong>
-          </div>
-        </form>
+
+          {!isRegisterMode ? (
+            /* FORM LOGIN */
+            <form onSubmit={handleLogin}>
+              {loginError && (
+                <div style={{ color: '#ef4444', marginBottom: '1rem', fontSize: '0.85rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '0.6rem 0.8rem', borderRadius: '4px', lineHeight: 1.4 }}>
+                  {loginError}
+                </div>
+              )}
+              <div style={{ marginBottom: '1rem' }}>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.85rem', color: '#94a3b8' }}>Username</label>
+                <input
+                  type="text"
+                  placeholder="Username Anda"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  style={{ width: '100%', padding: '0.65rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+              <div style={{ marginBottom: '1.25rem' }}>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.85rem', color: '#94a3b8' }}>Kata Sandi</label>
+                <input
+                  type="password"
+                  placeholder="Kata Sandi Anda"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.65rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+
+              {/* CAPTCHA ANTI-BOT */}
+              <div style={{ marginBottom: '1.5rem', background: '#090d16', padding: '0.85rem', borderRadius: '6px', border: '1px solid #334155' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <label style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>🔒 Verifikasi Captcha Anti-Bot</label>
+                  <button
+                    type="button"
+                    onClick={fetchCaptcha}
+                    disabled={captchaLoading}
+                    style={{ background: 'transparent', border: 'none', color: '#38bdf8', fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
+                  >
+                    🔄 Muat Ulang
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.65rem' }}>
+                  <div
+                    style={{ border: '1px solid #334155', borderRadius: '4px', overflow: 'hidden', minWidth: '160px', height: '50px' }}
+                    dangerouslySetInnerHTML={{ __html: captchaSvg || '<div style="padding:10px;color:#94a3b8;font-size:12px;">Memuat...</div>' }}
+                  />
+                  <span style={{ fontSize: '0.75rem', color: '#64748b', lineHeight: 1.3 }}>
+                    Ketik 5 karakter yang tampak pada gambar
+                  </span>
+                </div>
+
+                <input
+                  type="text"
+                  maxLength={6}
+                  placeholder="Masukkan 5 kode captcha"
+                  value={captchaAnswer}
+                  onChange={(e) => setCaptchaAnswer(e.target.value)}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#38bdf8', fontWeight: 'bold', letterSpacing: '2px', textAlign: 'center', borderRadius: '4px', textTransform: 'uppercase' }}
+                />
+              </div>
+
+              <button
+                type="submit"
+                style={{ width: '100%', padding: '0.75rem', background: '#38bdf8', color: '#0f172a', border: 'none', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.95rem' }}
+              >
+                Masuk
+              </button>
+
+              <div style={{ marginTop: '1.25rem', padding: '0.75rem', background: '#0f172a', borderRadius: '6px', border: '1px solid #334155', textAlign: 'center', fontSize: '0.8rem', color: '#94a3b8' }}>
+                Kredensial bawaan awal:<br />
+                Username: <strong style={{ color: '#38bdf8' }}>admin</strong> | Password: <strong style={{ color: '#38bdf8' }}>Admin123456!</strong>
+              </div>
+            </form>
+          ) : (
+            /* FORM REGISTER */
+            <form onSubmit={handleRegister}>
+              {regError && (
+                <div style={{ color: '#ef4444', marginBottom: '1rem', fontSize: '0.85rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '0.6rem 0.8rem', borderRadius: '4px', lineHeight: 1.4 }}>
+                  {regError}
+                </div>
+              )}
+              <div style={{ marginBottom: '0.85rem' }}>
+                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Nama Lengkap (Opsional)</label>
+                <input
+                  type="text"
+                  placeholder="Nama Lengkap Anda"
+                  value={regName}
+                  onChange={(e) => setRegName(e.target.value)}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+              <div style={{ marginBottom: '0.85rem' }}>
+                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Email (Opsional)</label>
+                <input
+                  type="email"
+                  placeholder="alamat@email.com"
+                  value={regEmail}
+                  onChange={(e) => setRegEmail(e.target.value)}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+              <div style={{ marginBottom: '0.85rem' }}>
+                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Username *</label>
+                <input
+                  type="text"
+                  placeholder="Username login (min 3 karakter)"
+                  value={regUsername}
+                  onChange={(e) => setRegUsername(e.target.value)}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+              <div style={{ marginBottom: '0.85rem' }}>
+                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Kata Sandi *</label>
+                <input
+                  type="password"
+                  placeholder="Minimal 6 karakter"
+                  value={regPassword}
+                  onChange={(e) => setRegPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+              <div style={{ marginBottom: '1rem' }}>
+                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Konfirmasi Kata Sandi *</label>
+                <input
+                  type="password"
+                  placeholder="Ulangi kata sandi"
+                  value={regConfirmPassword}
+                  onChange={(e) => setRegConfirmPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+
+              {/* CAPTCHA ANTI-BOT */}
+              <div style={{ marginBottom: '1.25rem', background: '#090d16', padding: '0.85rem', borderRadius: '6px', border: '1px solid #334155' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <label style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>🔒 Verifikasi Captcha Anti-Bot</label>
+                  <button
+                    type="button"
+                    onClick={fetchCaptcha}
+                    disabled={captchaLoading}
+                    style={{ background: 'transparent', border: 'none', color: '#38bdf8', fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
+                  >
+                    🔄 Muat Ulang
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.65rem' }}>
+                  <div
+                    style={{ border: '1px solid #334155', borderRadius: '4px', overflow: 'hidden', minWidth: '160px', height: '50px' }}
+                    dangerouslySetInnerHTML={{ __html: captchaSvg || '<div style="padding:10px;color:#94a3b8;font-size:12px;">Memuat...</div>' }}
+                  />
+                  <span style={{ fontSize: '0.75rem', color: '#64748b', lineHeight: 1.3 }}>
+                    Ketik 5 karakter yang tampak pada gambar
+                  </span>
+                </div>
+
+                <input
+                  type="text"
+                  maxLength={6}
+                  placeholder="Masukkan 5 kode captcha"
+                  value={captchaAnswer}
+                  onChange={(e) => setCaptchaAnswer(e.target.value)}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#38bdf8', fontWeight: 'bold', letterSpacing: '2px', textAlign: 'center', borderRadius: '4px', textTransform: 'uppercase' }}
+                />
+              </div>
+
+              <button
+                type="submit"
+                style={{ width: '100%', padding: '0.75rem', background: '#22c55e', color: '#0f172a', border: 'none', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.95rem' }}
+              >
+                Daftar Akun Kontributor
+              </button>
+
+              <div style={{ marginTop: '1rem', textAlign: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => { setIsRegisterMode(false); setLoginError(''); setRegError(''); }}
+                  style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '0.85rem', cursor: 'pointer', textDecoration: 'underline' }}
+                >
+                  Sudah punya akun? Masuk di sini
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </div>
     );
   }
@@ -609,8 +1100,10 @@ export default function App() {
   return (
     <div style={{ display: 'flex', minHeight: '100vh', background: '#0f172a', color: '#f8fafc' }}>
       {/* Sidebar */}
-      <aside style={{ width: '250px', background: '#1e293b', borderRight: '1px solid #334155', padding: '1.5rem 1rem', display: 'flex', flexDirection: 'column' }}>
-        <h3 style={{ color: '#38bdf8', marginBottom: '1.5rem', paddingLeft: '0.5rem' }}>📺 Signage Admin</h3>
+      <aside style={{ width: '260px', background: '#1e293b', borderRight: '1px solid #334155', padding: '1.5rem 1rem', display: 'flex', flexDirection: 'column' }}>
+        <h3 style={{ color: '#38bdf8', marginBottom: '1.5rem', paddingLeft: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <span>📺</span> Signage Admin
+        </h3>
         <nav style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
           <button
             onClick={() => setTab('screens')}
@@ -687,6 +1180,29 @@ export default function App() {
           >
             📝 Audit Log
           </button>
+
+          {/* TAB MANAJEMEN PENGGUNA (ADMIN ONLY) */}
+          {currentUser.role === 'admin' && (
+            <button
+              onClick={() => {
+                setTab('users');
+                loadUsers();
+              }}
+              style={{
+                textAlign: 'left',
+                padding: '0.65rem 1rem',
+                background: tab === 'users' ? '#0284c7' : 'transparent',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                fontWeight: tab === 'users' ? 'bold' : 'normal'
+              }}
+            >
+              👥 Manajemen Pengguna ({usersList.length})
+            </button>
+          )}
+
           <button
             onClick={() => setTab('settings')}
             style={{
@@ -705,12 +1221,36 @@ export default function App() {
         </nav>
 
         <div style={{ marginTop: 'auto', paddingTop: '1.5rem', borderTop: '1px solid #334155' }}>
-          <div style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '0.6rem', paddingLeft: '0.5rem' }}>
-            Masuk sebagai: <strong>{currentUser.username}</strong>
+          <div style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '0.75rem', paddingLeft: '0.5rem' }}>
+            <div style={{ color: '#64748b', fontSize: '0.75rem' }}>Pengguna Aktif:</div>
+            <strong style={{ color: '#fff', fontSize: '0.95rem' }}>{currentUser.name || currentUser.username}</strong>
+            <div style={{ marginTop: '0.3rem' }}>
+              <span
+                style={{
+                  display: 'inline-block',
+                  fontSize: '0.75rem',
+                  padding: '0.15rem 0.5rem',
+                  borderRadius: '4px',
+                  background: currentUser.role === 'admin' ? '#991b1b' : '#0369a1',
+                  color: '#fff',
+                  fontWeight: 'bold'
+                }}
+              >
+                {currentUser.role === 'admin' ? '🛡️ Administrator' : '✍️ Kontributor'}
+              </span>
+            </div>
           </div>
+
+          <button
+            onClick={openProfileModal}
+            style={{ width: '100%', padding: '0.55rem', background: '#334155', color: '#38bdf8', border: '1px solid #475569', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', marginBottom: '0.5rem', fontSize: '0.85rem' }}
+          >
+            👤 Profil & Kata Sandi
+          </button>
+
           <button
             onClick={handleLogout}
-            style={{ width: '100%', padding: '0.6rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
+            style={{ width: '100%', padding: '0.55rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}
           >
             Keluar (Logout)
           </button>
@@ -1151,6 +1691,111 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* TAB USERS (ADMIN ONLY) */}
+        {tab === 'users' && currentUser.role === 'admin' && (
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
+              <div>
+                <h2>👥 Manajemen Pengguna & Hak Akses</h2>
+                <p style={{ color: '#94a3b8', fontSize: '0.9rem', marginTop: '0.2rem' }}>
+                  Kelola akun pengguna, penetapan peran (Admin & Kontributor), dan fasilitas reset kata sandi pengguna.
+                </p>
+              </div>
+              <button
+                onClick={openCreateUserModal}
+                style={{ padding: '0.55rem 1.1rem', background: '#38bdf8', color: '#0f172a', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                + Tambah Pengguna Baru
+              </button>
+            </div>
+
+            <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', overflow: 'hidden' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                <thead>
+                  <tr style={{ background: '#0f172a', borderBottom: '1px solid #334155', color: '#94a3b8', fontSize: '0.85rem' }}>
+                    <th style={{ padding: '0.85rem 1rem' }}>Nama & Username</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Peran (Role)</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Email</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Tanggal Dibuat</th>
+                    <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usersList.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ padding: '2.5rem', textAlign: 'center', color: '#94a3b8' }}>
+                        Tidak ada data pengguna terdaftar.
+                      </td>
+                    </tr>
+                  ) : (
+                    usersList.map((u) => {
+                      const isSelf = u.id === currentUser.id;
+                      return (
+                        <tr key={u.id} style={{ borderBottom: '1px solid #334155', background: isSelf ? 'rgba(56, 189, 248, 0.04)' : 'transparent' }}>
+                          <td style={{ padding: '0.85rem 1rem' }}>
+                            <div style={{ fontWeight: 'bold', color: '#f8fafc' }}>{u.name || u.username}</div>
+                            <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
+                              @{u.username} {isSelf && <span style={{ color: '#38bdf8', fontSize: '0.75rem', fontWeight: 600 }}>(Akun Anda)</span>}
+                            </div>
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem' }}>
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                padding: '0.2rem 0.6rem',
+                                borderRadius: '4px',
+                                fontSize: '0.75rem',
+                                fontWeight: 'bold',
+                                background: u.role === 'admin' ? '#991b1b' : '#0369a1',
+                                color: '#fff'
+                              }}
+                            >
+                              {u.role === 'admin' ? '🛡️ Admin' : '✍️ Kontributor'}
+                            </span>
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem', fontSize: '0.85rem', color: u.email ? '#e2e8f0' : '#64748b' }}>
+                            {u.email || '—'}
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem', fontSize: '0.85rem', color: '#94a3b8' }}>
+                            {u.created_at ? new Date(u.created_at).toLocaleDateString('id-ID', { year: 'numeric', month: 'short', day: 'numeric' }) : '—'}
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
+                            <div style={{ display: 'inline-flex', gap: '0.4rem', justifyContent: 'flex-end' }}>
+                              <button
+                                onClick={() => openResetPasswordModal(u)}
+                                title="Reset kata sandi pengguna ini"
+                                style={{ padding: '0.35rem 0.65rem', background: '#d97706', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 600 }}
+                              >
+                                🔑 Reset Password
+                              </button>
+                              <button
+                                onClick={() => openEditUserModal(u)}
+                                title="Ubah data pengguna"
+                                style={{ padding: '0.35rem 0.65rem', background: '#334155', color: '#38bdf8', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}
+                              >
+                                ✏️ Ubah
+                              </button>
+                              {!isSelf && (
+                                <button
+                                  onClick={() => handleDeleteUser(u)}
+                                  title="Hapus pengguna ini"
+                                  style={{ padding: '0.35rem 0.65rem', background: '#ef4444', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}
+                                >
+                                  🗑️ Hapus
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </main>
 
       {/* MODAL: SCREEN CREATE / EDIT */}
@@ -1506,6 +2151,251 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* MODAL: PROFIL SAYA & GANTI KATA SANDI */}
+      {profileModalOpen && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
+          <form onSubmit={handleSaveProfile} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', width: '480px', maxWidth: '100%', padding: '2rem' }}>
+            <h3 style={{ margin: '0 0 0.5rem 0', color: '#38bdf8' }}>👤 Profil Saya & Ubah Kata Sandi</h3>
+            <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '1.25rem' }}>
+              Perbarui identitas profil Anda atau ubah kata sandi akun secara mandiri.
+            </p>
+
+            {profileError && (
+              <div style={{ color: '#ef4444', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '0.6rem', borderRadius: '4px', fontSize: '0.85rem', marginBottom: '1rem' }}>
+                {profileError}
+              </div>
+            )}
+            {profileSuccess && (
+              <div style={{ color: '#22c55e', background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.3)', padding: '0.6rem', borderRadius: '4px', fontSize: '0.85rem', marginBottom: '1rem' }}>
+                {profileSuccess}
+              </div>
+            )}
+
+            <div style={{ marginBottom: '0.85rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Nama Lengkap / Panggilan</label>
+              <input
+                type="text"
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+              />
+            </div>
+
+            <div style={{ marginBottom: '0.85rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Alamat Email</label>
+              <input
+                type="email"
+                placeholder="nama@perusahaan.com"
+                value={profileEmail}
+                onChange={(e) => setProfileEmail(e.target.value)}
+                style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+              />
+            </div>
+
+            <div style={{ marginBottom: '1.25rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Username Akun</label>
+              <input
+                type="text"
+                value={profileUsername}
+                onChange={(e) => setProfileUsername(e.target.value)}
+                style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+              />
+            </div>
+
+            <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '6px', padding: '1rem', marginBottom: '1.5rem' }}>
+              <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#38bdf8', marginBottom: '0.75rem' }}>
+                🔑 Ganti Kata Sandi (Kosongkan jika tidak ingin mengubah)
+              </div>
+              <div style={{ marginBottom: '0.75rem' }}>
+                <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.25rem' }}>Kata Sandi Saat Ini</label>
+                <input
+                  type="password"
+                  placeholder="Diperlukan jika ingin ganti password"
+                  value={profileCurrentPassword}
+                  onChange={(e) => setProfileCurrentPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.55rem', background: '#1e293b', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+              <div style={{ marginBottom: '0.75rem' }}>
+                <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.25rem' }}>Kata Sandi Baru</label>
+                <input
+                  type="password"
+                  placeholder="Minimal 6 karakter"
+                  value={profileNewPassword}
+                  onChange={(e) => setProfileNewPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.55rem', background: '#1e293b', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.25rem' }}>Konfirmasi Kata Sandi Baru</label>
+                <input
+                  type="password"
+                  placeholder="Ulangi kata sandi baru"
+                  value={profileConfirmPassword}
+                  onChange={(e) => setProfileConfirmPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.55rem', background: '#1e293b', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(false)}
+                style={{ padding: '0.5rem 1rem', background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                style={{ padding: '0.5rem 1.25rem', background: '#38bdf8', color: '#0f172a', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                Simpan Profil
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: ADMIN TAMBAH / UBAH PENGGUNA */}
+      {userModalOpen && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
+          <form onSubmit={handleSaveUser} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', width: '460px', maxWidth: '100%', padding: '2rem' }}>
+            <h3 style={{ margin: '0 0 0.5rem 0', color: '#38bdf8' }}>
+              {editingUserId ? '✏️ Ubah Data Pengguna' : '➕ Tambah Pengguna Baru'}
+            </h3>
+            <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '1.25rem' }}>
+              {editingUserId ? 'Perbarui peran atau data akun pengguna.' : 'Buat akun pengguna baru dengan peran Admin atau Kontributor.'}
+            </p>
+
+            {userModalError && (
+              <div style={{ color: '#ef4444', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '0.6rem', borderRadius: '4px', fontSize: '0.85rem', marginBottom: '1rem' }}>
+                {userModalError}
+              </div>
+            )}
+
+            <div style={{ marginBottom: '0.85rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Nama Lengkap</label>
+              <input
+                type="text"
+                placeholder="Contoh: Ahmad Fauzi"
+                value={userFormName}
+                onChange={(e) => setUserFormName(e.target.value)}
+                style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+              />
+            </div>
+
+            <div style={{ marginBottom: '0.85rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Email</label>
+              <input
+                type="email"
+                placeholder="nama@domain.com"
+                value={userFormEmail}
+                onChange={(e) => setUserFormEmail(e.target.value)}
+                style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+              />
+            </div>
+
+            <div style={{ marginBottom: '0.85rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Username *</label>
+              <input
+                type="text"
+                placeholder="username_login"
+                value={userFormUsername}
+                onChange={(e) => setUserFormUsername(e.target.value)}
+                style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+              />
+            </div>
+
+            {!editingUserId && (
+              <div style={{ marginBottom: '0.85rem' }}>
+                <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Kata Sandi Awal *</label>
+                <input
+                  type="password"
+                  placeholder="Minimal 6 karakter"
+                  value={userFormPassword}
+                  onChange={(e) => setUserFormPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+                />
+              </div>
+            )}
+
+            <div style={{ marginBottom: '1.5rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Peran (Role) Pengguna *</label>
+              <select
+                value={userFormRole}
+                onChange={(e) => setUserFormRole(e.target.value as any)}
+                style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+              >
+                <option value="contributor">Kontributor (Mengelola Konten & Media)</option>
+                <option value="admin">Administrator (Akses Penuh & Manajemen Pengguna)</option>
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setUserModalOpen(false)}
+                style={{ padding: '0.5rem 1rem', background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                style={{ padding: '0.5rem 1.25rem', background: '#38bdf8', color: '#0f172a', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                {editingUserId ? 'Simpan Perubahan' : 'Buat Pengguna'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: ADMIN RESET PASSWORD */}
+      {resetModalOpen && resetTargetUser && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
+          <form onSubmit={handleResetPasswordSubmit} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', width: '420px', maxWidth: '100%', padding: '2rem' }}>
+            <h3 style={{ margin: '0 0 0.5rem 0', color: '#f59e0b' }}>🔑 Reset Kata Sandi Pengguna</h3>
+            <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '1.25rem' }}>
+              Tetapkan kata sandi baru untuk akun <strong style={{ color: '#fff' }}>@{resetTargetUser.username}</strong> ({resetTargetUser.name || resetTargetUser.username}).
+            </p>
+
+            {resetModalError && (
+              <div style={{ color: '#ef4444', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '0.6rem', borderRadius: '4px', fontSize: '0.85rem', marginBottom: '1rem' }}>
+                {resetModalError}
+              </div>
+            )}
+
+            <div style={{ marginBottom: '1.5rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '0.3rem' }}>Kata Sandi Baru *</label>
+              <input
+                type="password"
+                placeholder="Minimal 6 karakter"
+                value={resetNewPassword}
+                onChange={(e) => setResetNewPassword(e.target.value)}
+                style={{ width: '100%', padding: '0.65rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                style={{ padding: '0.5rem 1rem', background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                style={{ padding: '0.5rem 1.25rem', background: '#f59e0b', color: '#0f172a', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                Reset Kata Sandi
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

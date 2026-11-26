@@ -15,6 +15,8 @@ export interface User {
   username: string;
   password_hash: string;
   role: UserRole;
+  name?: string;
+  email?: string;
   totp_secret?: string | null;
   totp_enabled: boolean;
   created_at: number;

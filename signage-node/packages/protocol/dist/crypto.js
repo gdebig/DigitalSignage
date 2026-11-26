@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { canonicalizeJson } from './canonical.js';
 function getNodeCrypto() {
     if (typeof process !== 'undefined') {
@@ -48,7 +50,7 @@ export function base64UrlDecode(str) {
     return bytes;
 }
 /**
- * SHA-256 hex digest
+ * SHA-256 hex digest (synchronous, universal for Node and Browser)
  */
 export function hashSha256Hex(data) {
     const nodeCrypto = getNodeCrypto();
@@ -62,11 +64,9 @@ export function hashSha256Hex(data) {
         }
         return hash.digest('hex');
     }
-    // Standard SHA-256 fallback for empty payload in browser client REST signing
-    if (!data || (typeof data === 'string' && data.length === 0) || (data instanceof Uint8Array && data.length === 0)) {
-        return 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-    }
-    throw new Error('hashSha256Hex requires Node.js crypto environment');
+    // Pure JS fallback via @noble/hashes (works in all browsers, workers, non-secure contexts)
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    return bytesToHex(sha256(bytes));
 }
 /**
  * Async SHA-256 hex digest with native Web Crypto API support in browsers
@@ -84,19 +84,23 @@ export async function hashSha256HexAsync(data) {
         return hash.digest('hex');
     }
     if (globalThis.crypto?.subtle?.digest) {
-        const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-        const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-        const arr = new Uint8Array(digest);
-        let hex = '';
-        for (let i = 0; i < arr.length; i++) {
-            hex += arr[i].toString(16).padStart(2, '0');
+        try {
+            const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+            const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+            const arr = new Uint8Array(digest);
+            let hex = '';
+            for (let i = 0; i < arr.length; i++) {
+                hex += arr[i].toString(16).padStart(2, '0');
+            }
+            return hex;
         }
-        return hex;
+        catch {
+            // Fallback if subtle.digest fails
+        }
     }
-    if (!data || (typeof data === 'string' && data.length === 0) || (data instanceof Uint8Array && data.length === 0)) {
-        return 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-    }
-    throw new Error('No crypto implementation available for SHA-256');
+    // Pure JS fallback via @noble/hashes (works in non-secure contexts, LAN HTTP)
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    return bytesToHex(sha256(bytes));
 }
 /**
  * Convert DER ECDSA signature to IEEE P1363 (r || s, 64 bytes)

@@ -200,3 +200,25 @@ Dokumen ini mencatat pembaruan teknis yang dilakukan pada setiap iterasi pengemb
   * Menambahkan penanganan pesan masuk `t === 'screenshot'` pada `RealtimeService` (`/ws/player`), sehingga node dapat mengirimkan tangkapan layar secara instan melalui kanal WebSocket aktif tanpa jeda dan tanpa hambatan header REST.
   * Mengonfigurasi `bodyLimit: 50MB` pada Fastify untuk mencegah penolakan payload berukuran besar.
   * Memperbarui logika deteksi tangkapan layar di CMS: polling mendeteksi pembaruan timestamp `captured_at` secara independen dari jam lokal peramban (bebas masalah clock skew).
+
+---
+
+## Iterasi 14 — Manajemen Pengguna, Reset Password oleh Admin, Ubah Profil/Password Mandiri, & Captcha Anti-Bot
+* **Layanan Captcha Anti-Bot Berbasis SVG (`apps/server/src/auth/captcha.ts`)**:
+  * Membangun modul generator Captcha mandiri yang menghasilkan visual SVG dengan karakter terdistorsi (rotasi acak, variasi font & warna kontras, garis dan titik derau) tanpa dependensi pustaka biner eksternal.
+  * Endpoint `GET /api/v1/auth/captcha`: Menghasilkan token `captcha_id` unik dan gambar `captcha_svg` dengan masa berlaku 5 menit.
+  * Verifikasi sekali pakai (*single-use token*) untuk mencegah serangan *replay* dan *brute force*.
+* **Captcha pada Form Login & Registrasi CMS (`App.tsx` & `app.ts`)**:
+  * **Form Login**: Wajib memverifikasi jawaban Captcha sebelum memeriksa kredensial login. Jika salah atau kedaluwarsa, server mengembalikan error 400 dan form otomatis memuat ulang Captcha baru.
+  * **Form Registrasi Pengguna Baru**: Menambahkan antarmuka pendaftaran akun mandiri pada halaman awal CMS (`/api/v1/auth/register`) yang dilindungi Captcha anti-bot. Akun baru yang mendaftar secara mandiri otomatis berstatus peran **Kontributor**.
+* **Manajemen Pengguna (User Management) untuk Role Admin (`/api/v1/users`)**:
+  * **Tab Manajemen Pengguna (`tab === 'users'`)**: Hanya tampil dan dapat diakses oleh user berstatus `Admin`.
+  * **Daftar & Penambahan Pengguna**: Admin dapat melihat seluruh daftar pengguna, menambah pengguna baru, dan menetapkan peran (`admin` atau `contributor`).
+  * **Pengubahan & Penghapusan Akun**: Admin dapat mengubah role, nama, dan email pengguna lain. Sistem secara otomatis mencegah penghapusan akun diri sendiri atau penurunan status Admin terakhir di sistem.
+  * **Fasilitas Reset Password oleh Admin (`POST /api/v1/users/:id/reset-password`)**: Admin dapat menetapkan kata sandi baru untuk pengguna mana pun secara langsung melalui modal khusus jika pengguna lupa kata sandi.
+* **Fitur Ubah Profil & Kata Sandi Mandiri (`PUT /api/v1/auth/profile`)**:
+  * Berlaku untuk seluruh pengguna yang telah login (baik peran **Admin** maupun **Kontributor**).
+  * Melalui tombol **"👤 Profil & Kata Sandi"** pada navigasi sidebar, pengguna dapat memperbarui nama lengkap, email, username, serta mengganti kata sandi akunnya sendiri dengan memasukkan kata sandi lama sebagai verifikasi keamanan.
+* **Pemisahan Hak Akses & Tampilan Peran (Admin vs Kontributor)**:
+  * Menampilkan lencana peran pengguna (`🛡️ Administrator` berwarna merah atau `✍️ Kontributor` berwarna biru) pada footer sidebar.
+  * Memastikan Kontributor tidak dapat melihat atau mengakses endpoint manajemen pengguna (`HTTP 403 Forbidden`).

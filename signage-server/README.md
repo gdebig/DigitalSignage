@@ -78,17 +78,117 @@ signage-server/
 ## 3. Persyaratan Sistem & Dependensi
 
 ### Persyaratan Lingkungan (Environment):
-* **Sistem Operasi**: Linux (Ubuntu 22.04 LTS / 24.04 LTS direkomendasikan) atau sistem POSIX yang kompatibel.
-* **Node.js**: Versi **22 LTS** (`>= 22.0.0`).
-* **Package Manager**: **pnpm** versi **10 / 11 / 12** (`pnpm -v`).
-* **Docker & Docker Compose**: Docker Engine `>= 24.0` dan Docker Compose v2 (untuk deployment produksi).
-* **Basis Data**: PostgreSQL 16 (tersedia otomatis melalui Docker Compose).
+* **Node.js**: Versi **20.x LTS** atau **22.x LTS** (`>= 20.0.0`).
+* **Package Manager**: **npm** (bawaan Node.js) atau **pnpm** versi 9/10/12.
+* **Basis Data**: In-memory DB / SQLite (bawaan) atau PostgreSQL 16 (untuk skala multi-node / HA).
 
-### Dependensi Pustaka Utama:
-* **Backend**: `fastify`, `@fastify/websocket`, `@fastify/cookie`, `@fastify/cors`, `@fastify/multipart`, `ws`, `zod`, `pg`.
-* **Frontend CMS**: `react`, `react-dom`, `vite`, `@vitejs/plugin-react`.
-* **Kriptografi & Standar**: `node:crypto` (P-256, ES256, SHA-256, HMAC-SHA1 TOTP, PBKDF2), RFC 8785 JCS implementation.
-* **Testing**: `vitest`, `typescript`.
+### Rincian Pustaka Dependensi (Libraries):
+* **Fastify & Plugin Web**:
+  * `fastify` (^4.28.1): Web engine berkinerja tinggi.
+  * `@fastify/websocket` (^10.0.1) & `ws` (^8.18.0): Komunikasi duplex real-time subprotokol `signage.v1`.
+  * `@fastify/cors` (^9.0.1): Keamanan CORS untuk akses CMS & player.
+  * `@fastify/cookie` (^9.4.0): Manajemen sesi cookie HttpOnly.
+  * `@fastify/multipart` (^8.3.0): Penanganan upload berkas video/gambar berukuran besar ke media library.
+* **Kriptografi & Validasi**:
+  * `@noble/hashes` (^2.4.0): Hashing SHA-256 dan PBKDF2 universal.
+  * `zod` (^3.24.2): Validasi skema runtime data sesuai `PROTOCOL_CONTRACT.md`.
+  * `node:crypto`: Penandatanganan ES256 (P-256) manifes JSON kanonikal RFC 8785.
+* **Frontend CMS**:
+  * `react` & `react-dom` (^18.3.1), `vite` (^5.4.14).
+
+---
+
+## 4. Panduan Instalasi Dependensi Berdasarkan Platform OS
+
+### A. Linux (Ubuntu, Debian, Fedora, CentOS/RHEL)
+1. **Ubuntu / Debian**:
+   ```bash
+   sudo apt update && sudo apt install -y curl git build-essential
+   # Pasang Node.js 22 LTS
+   curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+   sudo apt install -y nodejs
+   ```
+2. **Fedora / RHEL / Rocky Linux**:
+   ```bash
+   sudo dnf install -y curl git gcc-c++ make
+   sudo dnf module install -y nodejs:20/common # atau pasang nodejs 22
+   ```
+3. **Instal Dependensi Proyek**:
+   ```bash
+   cd signage-server
+   npm install
+   # Atau jika menggunakan pnpm: pnpm install
+   ```
+
+### B. Microsoft Windows (Windows 10 / 11 / Server)
+1. Unduh dan instal **Node.js LTS** (versi 20 atau 22) dari situs resmi [nodejs.org](https://nodejs.org/).
+2. Buka **Command Prompt (cmd)** atau **PowerShell**:
+   ```powershell
+   cd \path\to\DigitalSignage\signage-server
+   npm install
+   # Atau jika menggunakan pnpm: pnpm install
+   ```
+
+### C. Apple macOS (Intel & Apple Silicon M1/M2/M3)
+1. Pasang Node.js menggunakan Homebrew atau installer resmi:
+   ```bash
+   brew install node@22
+   ```
+2. Instal dependensi:
+   ```bash
+   cd /path/to/DigitalSignage/signage-server
+   npm install
+   # Atau jika menggunakan pnpm: pnpm install
+   ```
+
+---
+
+## 5. Panduan Menjalankan & Menghentikan Aplikasi (Run & Stop)
+
+### A. Menjalankan Menggunakan Perintah `npm` (Semua Platform)
+
+1. **Build Produksi**:
+   ```bash
+   cd signage-server
+   npm run build
+   ```
+2. **Menjalankan Server**:
+   ```bash
+   npm start
+   ```
+   * *Server dan Admin CMS akan aktif di `http://localhost:3000` (atau IP LAN port 3000).*
+   * *Aplikasi otomatis menyajikan API backend sekaligus Single Page Application (SPA) CMS.*
+
+3. **Menjalankan CMS Mode Pengembangan (Vite HMR)**:
+   ```bash
+   npm run start:cms
+   ```
+
+### B. Cara Menghentikan Server (Stop Service)
+
+#### 1. Jika Dijalankan di Terminal Aktif:
+* Tekan tombol kombinasi **`Ctrl + C`**. Server akan menangkap sinyal `SIGINT` dan menutup koneksi secara bersih (*graceful shutdown*).
+
+#### 2. Jika Dijalankan di Latar Belakang (Background Service):
+* **Linux / macOS**:
+  ```bash
+  npm run stop
+  # Atau perintah manual:
+  pkill -f 'node apps/server/dist/index.js'
+  ```
+* **Microsoft Windows (PowerShell)**:
+  ```powershell
+  Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*apps/server*" } | Stop-Process -Force
+  ```
+* **Menggunakan Process Manager PM2 (Rekomendasi Production)**:
+  ```bash
+  # Menjalankan
+  pm2 start apps/server/dist/index.js --name "signage-server"
+  # Menghentikan
+  pm2 stop signage-server
+  # Restart
+  pm2 restart signage-server
+  ```
 
 ---
 

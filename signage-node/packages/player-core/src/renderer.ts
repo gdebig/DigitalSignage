@@ -67,7 +67,7 @@ export class Renderer {
 
     if (item.type === 'video') {
       const volFraction = (this.volume / 100).toFixed(2);
-      return `<video id="signage-active-video" src="${uri || ''}" autoplay loop muted playsinline style="width:100%;height:100%;object-fit:contain;background:#000;"></video>`;
+      return `<video id="signage-active-video" src="${uri || ''}" autoplay loop playsinline webkit-playsinline x5-playsinline preload="auto" disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback" style="width:100%;height:100%;object-fit:contain;background:#000;pointer-events:none;transform:translateZ(0);will-change:transform;backface-visibility:hidden;"></video>`;
     }
 
     if (item.type === 'web' && item.url) {

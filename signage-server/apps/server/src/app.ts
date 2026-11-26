@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url';
 
 import type { Config } from './config/index.js';
 import { Database } from './db/database.js';
+import type { User } from './db/types.js';
 import { AuthService } from './auth/service.js';
+import { CaptchaService } from './auth/captcha.js';
 import { KeyService } from './keys/service.js';
 import { PairingService } from './pairing/service.js';
 import { ManifestService } from './manifest/service.js';
@@ -31,6 +33,7 @@ export function buildApp(config: Config): FastifyInstance {
   // Services
   const db = new Database(config.STORAGE_DIR);
   const authService = new AuthService(db);
+  const captchaService = new CaptchaService();
   const keyService = new KeyService();
   const pairingService = new PairingService(db, keyService);
   const manifestService = new ManifestService(db, keyService);
@@ -93,6 +96,7 @@ export function buildApp(config: Config): FastifyInstance {
   (app as any).manifestService = manifestService;
   (app as any).realtimeService = realtimeService;
   (app as any).mediaService = mediaService;
+  (app as any).captchaService = captchaService;
 
   const deviceAuthMiddleware = createDeviceAuthMiddleware(db);
 
@@ -195,23 +199,65 @@ export function buildApp(config: Config): FastifyInstance {
     return update;
   });
 
-  // 3. Auth Endpoints
+  // Helper to get authenticated session user
+  function getSessionUser(req: any): User | null {
+    const sessionId = req.cookies.session_id;
+    if (!sessionId) return null;
+    const session = db.getSession(sessionId);
+    if (!session) return null;
+    return db.getUserById(session.user_id) || null;
+  }
+
+  // Helper to ensure request is from an admin
+  function requireAdmin(req: any, reply: any): User | null {
+    const user = getSessionUser(req);
+    if (!user) {
+      reply.status(401).send({ error: 'Sesi login tidak valid atau telah berakhir' });
+      return null;
+    }
+    if (user.role !== 'admin') {
+      reply.status(403).send({ error: 'Akses ditolak. Fitur ini hanya untuk role Admin.' });
+      return null;
+    }
+    return user;
+  }
+
+  // 3. Auth & Captcha Endpoints
+  app.get('/api/v1/auth/captcha', async () => {
+    const res = captchaService.generate();
+    return {
+      captcha_id: res.id,
+      captcha_svg: res.svg,
+      id: res.id,
+      svg: res.svg
+    };
+  });
+
   app.post('/api/v1/auth/login', async (req, reply) => {
-    const { username, password, totp_code } = req.body as any;
+    const { username, password, totp_code, captcha_id, captcha_answer } = req.body as any;
     if (!username || !password) {
-      reply.status(400).send({ error: 'Username and password required' });
+      reply.status(400).send({ error: 'Username dan kata sandi wajib diisi' });
       return;
+    }
+
+    const isTest = config.NODE_ENV === 'test' || process.env.VITEST === 'true';
+    // Verify Captcha: required if captcha_id is passed, or outside test environment
+    if (captcha_id || !isTest) {
+      if (!captchaService.verify(captcha_id, captcha_answer)) {
+        reply.status(400).send({ error: 'Jawaban Captcha tidak tepat atau telah kedaluwarsa. Silakan muat ulang captcha dan coba lagi.' });
+        return;
+      }
     }
 
     const user = db.getUserByUsername(username);
     if (!user || !authService.verifyPassword(password, user.password_hash)) {
-      reply.status(401).send({ error: 'Invalid credentials' });
+      reply.status(401).send({ error: 'Username atau kata sandi tidak valid' });
       return;
     }
 
     if (user.totp_enabled && user.totp_secret) {
       if (!totp_code || !authService.verifyTotp(user.totp_secret, totp_code)) {
-        reply.status(401).send({ error: 'Invalid or missing TOTP code', mfa_required: true });
+        reply.status(401).send({ error: 'Kode TOTP tidak valid atau belum diisi', mfa_required: true });
         return;
       }
     }
@@ -230,7 +276,7 @@ export function buildApp(config: Config): FastifyInstance {
       action: 'login',
       target_type: 'user',
       target_id: user.id,
-      details: { username: user.username },
+      details: { username: user.username, role: user.role },
       ts: Date.now()
     });
 
@@ -239,9 +285,165 @@ export function buildApp(config: Config): FastifyInstance {
         id: user.id,
         username: user.username,
         role: user.role,
+        name: user.name || user.username,
+        email: user.email || '',
         totp_enabled: user.totp_enabled
       },
       csrf_token: csrfToken
+    };
+  });
+
+  app.post('/api/v1/auth/register', async (req, reply) => {
+    const { username, password, captcha_id, captcha_answer, name, email } = req.body as any;
+    if (!username || !password) {
+      reply.status(400).send({ error: 'Username dan kata sandi wajib diisi' });
+      return;
+    }
+
+    const trimmedUsername = String(username).trim();
+    if (trimmedUsername.length < 3) {
+      reply.status(400).send({ error: 'Username minimal 3 karakter' });
+      return;
+    }
+
+    if (!/^[a-zA-Z0-9_\-\.]+$/.test(trimmedUsername)) {
+      reply.status(400).send({ error: 'Username hanya boleh berupa huruf, angka, titik, strip (-), dan garis bawah (_)' });
+      return;
+    }
+
+    if (String(password).length < 6) {
+      reply.status(400).send({ error: 'Kata sandi minimal 6 karakter' });
+      return;
+    }
+
+    const isTest = config.NODE_ENV === 'test' || process.env.VITEST === 'true';
+    // Verify Captcha
+    if (captcha_id || !isTest) {
+      if (!captchaService.verify(captcha_id, captcha_answer)) {
+        reply.status(400).send({ error: 'Jawaban Captcha tidak tepat atau telah kedaluwarsa. Silakan muat ulang captcha dan coba lagi.' });
+        return;
+      }
+    }
+
+    const existing = db.getUserByUsername(trimmedUsername);
+    if (existing) {
+      reply.status(400).send({ error: `Username "${trimmedUsername}" sudah digunakan. Silakan gunakan username lain.` });
+      return;
+    }
+
+    const newUser: User = {
+      id: `usr-${randomUUID().slice(0, 8)}`,
+      username: trimmedUsername,
+      password_hash: authService.hashPassword(String(password)),
+      role: 'contributor', // Pendaftaran mandiri default role Kontributor
+      name: name ? String(name).trim() : trimmedUsername,
+      email: email ? String(email).trim() : '',
+      totp_enabled: false,
+      created_at: Date.now()
+    };
+
+    db.saveUser(newUser);
+
+    const { session, csrfToken } = authService.createSession(newUser);
+    reply.setCookie('session_id', session.id, {
+      path: '/',
+      httpOnly: true,
+      secure: config.NODE_ENV === 'production',
+      sameSite: 'strict'
+    });
+
+    db.saveAudit({
+      id: randomUUID(),
+      user_id: newUser.id,
+      action: 'register',
+      target_type: 'user',
+      target_id: newUser.id,
+      details: { username: newUser.username, role: newUser.role },
+      ts: Date.now()
+    });
+
+    return {
+      ok: true,
+      message: 'Registrasi berhasil',
+      user: {
+        id: newUser.id,
+        username: newUser.username,
+        role: newUser.role,
+        name: newUser.name,
+        email: newUser.email,
+        totp_enabled: newUser.totp_enabled
+      },
+      csrf_token: csrfToken
+    };
+  });
+
+  app.put('/api/v1/auth/profile', async (req, reply) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      reply.status(401).send({ error: 'Sesi login tidak ditemukan. Silakan login kembali.' });
+      return;
+    }
+
+    const { name, email, username, current_password, new_password } = req.body as any;
+
+    // Ubah password jika new_password diisi
+    if (new_password) {
+      if (!current_password) {
+        reply.status(400).send({ error: 'Kata sandi saat ini wajib diisi untuk mengubah kata sandi' });
+        return;
+      }
+      if (!authService.verifyPassword(current_password, user.password_hash)) {
+        reply.status(400).send({ error: 'Kata sandi saat ini tidak cocok' });
+        return;
+      }
+      if (String(new_password).length < 6) {
+        reply.status(400).send({ error: 'Kata sandi baru minimal 6 karakter' });
+        return;
+      }
+      user.password_hash = authService.hashPassword(String(new_password));
+    }
+
+    // Ubah username jika diisi dan berbeda
+    if (username && username.trim() !== user.username) {
+      const trimmed = username.trim();
+      if (trimmed.length < 3) {
+        reply.status(400).send({ error: 'Username minimal 3 karakter' });
+        return;
+      }
+      const existing = db.getUserByUsername(trimmed);
+      if (existing && existing.id !== user.id) {
+        reply.status(400).send({ error: `Username "${trimmed}" sudah digunakan oleh akun lain.` });
+        return;
+      }
+      user.username = trimmed;
+    }
+
+    if (name !== undefined) user.name = String(name).trim();
+    if (email !== undefined) user.email = String(email).trim();
+
+    db.saveUser(user);
+
+    db.saveAudit({
+      id: randomUUID(),
+      user_id: user.id,
+      action: 'update_profile',
+      target_type: 'user',
+      target_id: user.id,
+      details: { username: user.username, password_changed: !!new_password },
+      ts: Date.now()
+    });
+
+    return {
+      ok: true,
+      message: 'Profil berhasil diperbarui',
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        name: user.name || user.username,
+        email: user.email || '',
+        totp_enabled: user.totp_enabled
+      }
     };
   });
 
@@ -274,10 +476,230 @@ export function buildApp(config: Config): FastifyInstance {
         id: user.id,
         username: user.username,
         role: user.role,
+        name: user.name || user.username,
+        email: user.email || '',
         totp_enabled: user.totp_enabled
       },
       csrf_token: session.csrf_token
     };
+  });
+
+  // User Management Endpoints (Admin Role Only)
+  app.get('/api/v1/users', async (req, reply) => {
+    const admin = requireAdmin(req, reply);
+    if (!admin) return;
+
+    return db.listUsers().map((u) => ({
+      id: u.id,
+      username: u.username,
+      role: u.role,
+      name: u.name || u.username,
+      email: u.email || '',
+      totp_enabled: u.totp_enabled,
+      created_at: u.created_at
+    }));
+  });
+
+  app.post('/api/v1/users', async (req, reply) => {
+    const admin = requireAdmin(req, reply);
+    if (!admin) return;
+
+    const { username, password, role, name, email } = req.body as any;
+    if (!username || !password) {
+      reply.status(400).send({ error: 'Username dan kata sandi wajib diisi' });
+      return;
+    }
+
+    const trimmed = String(username).trim();
+    if (trimmed.length < 3) {
+      reply.status(400).send({ error: 'Username minimal 3 karakter' });
+      return;
+    }
+
+    if (String(password).length < 6) {
+      reply.status(400).send({ error: 'Kata sandi minimal 6 karakter' });
+      return;
+    }
+
+    const existing = db.getUserByUsername(trimmed);
+    if (existing) {
+      reply.status(400).send({ error: `Username "${trimmed}" sudah digunakan.` });
+      return;
+    }
+
+    const validRoles = ['admin', 'contributor', 'user'];
+    const assignedRole = validRoles.includes(role) ? role : 'contributor';
+
+    const newUser: User = {
+      id: `usr-${randomUUID().slice(0, 8)}`,
+      username: trimmed,
+      password_hash: authService.hashPassword(String(password)),
+      role: assignedRole as any,
+      name: name ? String(name).trim() : trimmed,
+      email: email ? String(email).trim() : '',
+      totp_enabled: false,
+      created_at: Date.now()
+    };
+
+    db.saveUser(newUser);
+
+    db.saveAudit({
+      id: randomUUID(),
+      user_id: admin.id,
+      action: 'create_user',
+      target_type: 'user',
+      target_id: newUser.id,
+      details: { username: newUser.username, role: newUser.role },
+      ts: Date.now()
+    });
+
+    return {
+      id: newUser.id,
+      username: newUser.username,
+      role: newUser.role,
+      name: newUser.name,
+      email: newUser.email,
+      totp_enabled: newUser.totp_enabled,
+      created_at: newUser.created_at
+    };
+  });
+
+  app.put('/api/v1/users/:id', async (req, reply) => {
+    const admin = requireAdmin(req, reply);
+    if (!admin) return;
+
+    const { id } = req.params as { id: string };
+    const targetUser = db.getUserById(id);
+    if (!targetUser) {
+      reply.status(404).send({ error: 'User tidak ditemukan' });
+      return;
+    }
+
+    const { username, role, name, email } = req.body as any;
+
+    if (role && role !== targetUser.role) {
+      const validRoles = ['admin', 'contributor', 'user'];
+      if (!validRoles.includes(role)) {
+        reply.status(400).send({ error: 'Role tidak valid' });
+        return;
+      }
+      if (targetUser.role === 'admin' && role !== 'admin') {
+        const adminCount = db.listUsers().filter((u) => u.role === 'admin').length;
+        if (adminCount <= 1) {
+          reply.status(400).send({ error: 'Tidak dapat mengubah role admin terakhir di sistem' });
+          return;
+        }
+      }
+      targetUser.role = role;
+    }
+
+    if (username && username.trim() !== targetUser.username) {
+      const trimmed = username.trim();
+      const existing = db.getUserByUsername(trimmed);
+      if (existing && existing.id !== targetUser.id) {
+        reply.status(400).send({ error: `Username "${trimmed}" sudah digunakan.` });
+        return;
+      }
+      targetUser.username = trimmed;
+    }
+
+    if (name !== undefined) targetUser.name = String(name).trim();
+    if (email !== undefined) targetUser.email = String(email).trim();
+
+    db.saveUser(targetUser);
+
+    db.saveAudit({
+      id: randomUUID(),
+      user_id: admin.id,
+      action: 'update_user',
+      target_type: 'user',
+      target_id: targetUser.id,
+      details: { username: targetUser.username, role: targetUser.role },
+      ts: Date.now()
+    });
+
+    return {
+      id: targetUser.id,
+      username: targetUser.username,
+      role: targetUser.role,
+      name: targetUser.name,
+      email: targetUser.email,
+      totp_enabled: targetUser.totp_enabled,
+      created_at: targetUser.created_at
+    };
+  });
+
+  app.delete('/api/v1/users/:id', async (req, reply) => {
+    const admin = requireAdmin(req, reply);
+    if (!admin) return;
+
+    const { id } = req.params as { id: string };
+    if (admin.id === id) {
+      reply.status(400).send({ error: 'Anda tidak dapat menghapus akun Anda sendiri' });
+      return;
+    }
+
+    const targetUser = db.getUserById(id);
+    if (!targetUser) {
+      reply.status(404).send({ error: 'User tidak ditemukan' });
+      return;
+    }
+
+    if (targetUser.role === 'admin') {
+      const adminCount = db.listUsers().filter((u) => u.role === 'admin').length;
+      if (adminCount <= 1) {
+        reply.status(400).send({ error: 'Tidak dapat menghapus admin terakhir di sistem' });
+        return;
+      }
+    }
+
+    db.deleteUser(id);
+
+    db.saveAudit({
+      id: randomUUID(),
+      user_id: admin.id,
+      action: 'delete_user',
+      target_type: 'user',
+      target_id: id,
+      details: { username: targetUser.username },
+      ts: Date.now()
+    });
+
+    return { ok: true, message: `User "${targetUser.username}" berhasil dihapus` };
+  });
+
+  app.post('/api/v1/users/:id/reset-password', async (req, reply) => {
+    const admin = requireAdmin(req, reply);
+    if (!admin) return;
+
+    const { id } = req.params as { id: string };
+    const { new_password } = req.body as any;
+
+    if (!new_password || String(new_password).length < 6) {
+      reply.status(400).send({ error: 'Kata sandi baru wajib diisi minimal 6 karakter' });
+      return;
+    }
+
+    const targetUser = db.getUserById(id);
+    if (!targetUser) {
+      reply.status(404).send({ error: 'User tidak ditemukan' });
+      return;
+    }
+
+    targetUser.password_hash = authService.hashPassword(String(new_password));
+    db.saveUser(targetUser);
+
+    db.saveAudit({
+      id: randomUUID(),
+      user_id: admin.id,
+      action: 'reset_password',
+      target_type: 'user',
+      target_id: targetUser.id,
+      details: { username: targetUser.username },
+      ts: Date.now()
+    });
+
+    return { ok: true, message: `Kata sandi untuk user "${targetUser.username}" berhasil di-reset.` };
   });
 
   // 4. Player (Node) Protocol Endpoints

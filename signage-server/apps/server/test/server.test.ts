@@ -384,4 +384,206 @@ describe('Signage Server End-to-End Suite', () => {
       expect(res.headers['content-length']).toBe('200');
     });
   });
+
+  describe('User Management, Profile, Reset Password, and Captcha Suite', () => {
+    let adminSessionCookie: string;
+    let contributorSessionCookie: string;
+    let createdUserId: string;
+
+    it('generates an SVG captcha via GET /api/v1/auth/captcha', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/captcha'
+      });
+      expect(res.statusCode).toBe(200);
+      const json = res.json();
+      expect(json.captcha_id).toBeDefined();
+      expect(json.captcha_svg).toContain('<svg');
+    });
+
+    it('validates captcha strictly when captcha_id is supplied', async () => {
+      // 1. Invalid captcha answer
+      const resInvalid = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: {
+          username: 'admin',
+          password: 'Admin123456!',
+          captcha_id: 'non-existent-captcha-id',
+          captcha_answer: 'WRONG'
+        }
+      });
+      expect(resInvalid.statusCode).toBe(400);
+      expect(resInvalid.json().error).toContain('Captcha');
+
+      // 2. Valid captcha answer via internal captcha service
+      const captcha = (app as any).captchaService.generate();
+      // Inspect private store text for test
+      const captchaRecord = (app as any).captchaService.store.get(captcha.id);
+      expect(captchaRecord).toBeDefined();
+
+      const resValid = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: {
+          username: 'admin',
+          password: 'Admin123456!',
+          captcha_id: captcha.id,
+          captcha_answer: captchaRecord.text
+        }
+      });
+      expect(resValid.statusCode).toBe(200);
+      adminSessionCookie = resValid.cookies.find((c: any) => c.name === 'session_id')?.value!;
+      expect(adminSessionCookie).toBeDefined();
+    });
+
+    it('registers a new contributor user via POST /api/v1/auth/register', async () => {
+      const captcha = (app as any).captchaService.generate();
+      const captchaRecord = (app as any).captchaService.store.get(captcha.id);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: {
+          username: 'kontributor_satu',
+          password: 'Password123!',
+          name: 'Kontributor 1',
+          email: 'kontributor1@example.com',
+          captcha_id: captcha.id,
+          captcha_answer: captchaRecord.text
+        }
+      });
+
+      expect(res.statusCode).toBe(200);
+      const json = res.json();
+      expect(json.user.username).toBe('kontributor_satu');
+      expect(json.user.role).toBe('contributor');
+      createdUserId = json.user.id;
+      contributorSessionCookie = res.cookies.find((c: any) => c.name === 'session_id')?.value!;
+      expect(contributorSessionCookie).toBeDefined();
+    });
+
+    it('allows contributor to update own profile and change password', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/v1/auth/profile',
+        headers: {
+          cookie: `session_id=${contributorSessionCookie}`
+        },
+        payload: {
+          name: 'Kontributor 1 Updated',
+          current_password: 'Password123!',
+          new_password: 'NewContributorPass123!'
+        }
+      });
+
+      expect(res.statusCode).toBe(200);
+      const json = res.json();
+      expect(json.user.name).toBe('Kontributor 1 Updated');
+
+      // Login with new password
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: {
+          username: 'kontributor_satu',
+          password: 'NewContributorPass123!'
+        }
+      });
+      expect(loginRes.statusCode).toBe(200);
+    });
+
+    it('prevents contributor from accessing admin user management endpoints', async () => {
+      const resList = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users',
+        headers: {
+          cookie: `session_id=${contributorSessionCookie}`
+        }
+      });
+      expect(resList.statusCode).toBe(403);
+    });
+
+    it('allows admin to list all users via GET /api/v1/users', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users',
+        headers: {
+          cookie: `session_id=${adminSessionCookie}`
+        }
+      });
+
+      expect(res.statusCode).toBe(200);
+      const list = res.json();
+      expect(Array.isArray(list)).toBe(true);
+      expect(list.some((u: any) => u.username === 'admin')).toBe(true);
+      expect(list.some((u: any) => u.username === 'kontributor_satu')).toBe(true);
+    });
+
+    it('allows admin to reset password for a user via POST /api/v1/users/:id/reset-password', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/users/${createdUserId}/reset-password`,
+        headers: {
+          cookie: `session_id=${adminSessionCookie}`
+        },
+        payload: {
+          new_password: 'AdminResetPassword999!'
+        }
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().ok).toBe(true);
+
+      // Verify contributor can now log in with the admin-reset password
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: {
+          username: 'kontributor_satu',
+          password: 'AdminResetPassword999!'
+        }
+      });
+      expect(loginRes.statusCode).toBe(200);
+    });
+
+    it('allows admin to update user role and details via PUT /api/v1/users/:id', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/users/${createdUserId}`,
+        headers: {
+          cookie: `session_id=${adminSessionCookie}`
+        },
+        payload: {
+          name: 'Kontributor Diubah Admin',
+          role: 'contributor'
+        }
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().name).toBe('Kontributor Diubah Admin');
+    });
+
+    it('prevents deleting own admin account but allows deleting contributor', async () => {
+      // 1. Admin tries to delete own account
+      const selfRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/v1/users/usr-admin-01',
+        headers: {
+          cookie: `session_id=${adminSessionCookie}`
+        }
+      });
+      expect(selfRes.statusCode).toBe(400);
+
+      // 2. Admin deletes contributor
+      const delRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/users/${createdUserId}`,
+        headers: {
+          cookie: `session_id=${adminSessionCookie}`
+        }
+      });
+      expect(delRes.statusCode).toBe(200);
+    });
+  });
 });

@@ -1,3 +1,5 @@
+import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import {
   PIN_MIN_DIGITS,
   PIN_MAX_FAILED_ATTEMPTS,
@@ -15,30 +17,32 @@ export async function derivePbkdf2Sha256(
   iterations: number
 ): Promise<Uint8Array> {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
-    const enc = new TextEncoder();
-    const keyMaterial = await globalThis.crypto.subtle.importKey(
-      'raw',
-      enc.encode(pin),
-      { name: 'PBKDF2' },
-      false,
-      ['deriveBits']
-    );
-    const derived = await globalThis.crypto.subtle.deriveBits(
-      {
-        name: 'PBKDF2',
-        salt: saltBytes as any,
-        iterations,
-        hash: 'SHA-256'
-      },
-      keyMaterial,
-      256
-    );
-    return new Uint8Array(derived);
+    try {
+      const enc = new TextEncoder();
+      const keyMaterial = await globalThis.crypto.subtle.importKey(
+        'raw',
+        enc.encode(pin),
+        { name: 'PBKDF2' },
+        false,
+        ['deriveBits']
+      );
+      const derived = await globalThis.crypto.subtle.deriveBits(
+        {
+          name: 'PBKDF2',
+          salt: saltBytes as any,
+          iterations,
+          hash: 'SHA-256'
+        },
+        keyMaterial,
+        256
+      );
+      return new Uint8Array(derived);
+    } catch (e) {
+      console.warn('WebCrypto deriveBits failed, falling back to noble PBKDF2:', e);
+    }
   }
-  // Node fallback
-  const { pbkdf2Sync } = await import('node:crypto');
-  const derived = pbkdf2Sync(pin, saltBytes, iterations, 32, 'sha256');
-  return new Uint8Array(derived);
+  // Pure-JS fallback for non-secure contexts (LAN HTTP) and environments where crypto.subtle is unavailable
+  return pbkdf2(sha256, pin, saltBytes, { c: iterations, dkLen: 32 });
 }
 
 export class LockManager {

@@ -360,47 +360,86 @@ async function bootstrap() {
       player.signer.setServerSigningKeys(cfg.serverSigningKeys);
     }
 
+    let currentRenderedItemId: string | null = null;
+    let hasUserInteracted = false;
+    const audioBadge = document.getElementById('audio-unmute-badge');
+
+    // Track user interaction on window to enable audio unmuting without browser restrictions
+    const markInteracted = () => {
+      hasUserInteracted = true;
+      if (audioBadge) {
+        audioBadge.style.display = 'none';
+      }
+      const video = displayContent.querySelector('video') as HTMLVideoElement | null;
+      if (video) {
+        video.muted = false;
+        video.volume = 0.8;
+        video.play().catch(() => {});
+      }
+    };
+    window.addEventListener('click', markInteracted, { passive: true });
+    window.addEventListener('keydown', markInteracted, { passive: true });
+    window.addEventListener('touchstart', markInteracted, { passive: true });
+    if (audioBadge) {
+      audioBadge.addEventListener('click', markInteracted);
+    }
+
     player.setOnItemChange(async (item: any) => {
       // Hide setup button once playlist is running successfully
       if (btnReconfigure) {
         btnReconfigure.style.display = 'none';
       }
 
+      // Avoid re-rendering and tearing down identical media elements
+      const itemId = item ? item.id : null;
+      if (itemId !== null && itemId === currentRenderedItemId) {
+        return;
+      }
+      currentRenderedItemId = itemId;
+
       const html = await player.renderer.renderItem(item);
       displayContent.innerHTML = html;
 
-      // Handle video autoplay reliably under all browser policies
+      // Handle video autoplay with audio enabled immediately
       const video = displayContent.querySelector('video') as HTMLVideoElement | null;
       if (video) {
-        // Start muted to guarantee browser autoplay permission
-        video.muted = true;
+        video.volume = 0.8;
+        // Attempt playing with audio first
+        video.muted = false;
         const playPromise = video.play();
         if (playPromise !== undefined) {
           playPromise
             .then(() => {
-              // Video started playing successfully! Try restoring volume
-              try {
-                video.volume = 0.8;
-                video.muted = false;
-              } catch {}
+              // Browser permitted autoplay with sound!
+              if (audioBadge) audioBadge.style.display = 'none';
             })
             .catch((err) => {
-              console.warn('Autoplay with audio restricted by browser, playing muted:', err);
-              video.muted = true;
-              video.play().catch(e => console.error('Video play error:', e));
+              // If browser strictly blocks unmuted autoplay without prior interaction,
+              // immediately fall back to playing muted and show the unmute badge
+              if (err.name !== 'AbortError') {
+                video.muted = true;
+                video.play().catch(() => {});
+                if (!hasUserInteracted && audioBadge) {
+                  audioBadge.style.display = 'flex';
+                }
+              }
             });
         }
       }
     });
 
-    // Allow user to click anywhere on screen to unmute if browser initially muted
-    window.addEventListener('click', () => {
-      const video = displayContent.querySelector('video') as HTMLVideoElement | null;
-      if (video) {
-        video.muted = false;
-        video.play().catch(() => {});
-      }
-    });
+    // Prevent screen sleep across all supported browsers (Chrome, Edge, Firefox, Opera, Safari)
+    if ('wakeLock' in navigator && (navigator as any).wakeLock) {
+      const requestWakeLock = async () => {
+        try {
+          await (navigator as any).wakeLock.request('screen');
+        } catch {}
+      };
+      requestWakeLock();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') requestWakeLock();
+      });
+    }
 
     player.setOnDeviceUnpaired(async (reason: string) => {
       console.warn('Layar belum dipasangkan atau server di-reset:', reason);

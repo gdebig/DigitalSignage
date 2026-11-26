@@ -228,3 +228,205 @@ Dokumen ini mencatat pembaruan teknis yang dilakukan pada setiap iterasi pengemb
   * Mengonfigurasi WebSocket `t === 'screenshot'` real-time di samping fallback REST `POST /api/v1/player/uploads`.
   * Memperbarui batas ukuran payload Fastify (`bodyLimit: 50MB`) pada server agar dapat menerima berkas base64 tangkapan layar beresolusi tinggi tanpa tertolak.
   * Menjamin rekoneksi WebSocket terus berjalan secara kontinu dengan backoff eksponensial (maksimal 10 detik), mencegah jeda offline berkepanjangan pada pemutar.
+
+---
+
+## Iterasi 15 — Perbaikan Web Crypto Non-Secure Context (generateKey) dengan Pure-JS ECDSA P-256 Fallback
+* **Akar Masalah `Cannot read properties of undefined (reading 'generateKey')`**:
+  * Kebijakan keamanan peramban modern (Chrome, Edge, Firefox) membatasi Web Crypto API (`window.crypto.subtle`) hanya pada *Secure Contexts* (yaitu `https://` atau `http://localhost`).
+  * Ketika Web Player diakses melalui alamat IP jaringan lokal (seperti `http://192.168.103.173:5174/`), peramban mengklasifikasikan halaman sebagai konteks tidak aman (*insecure context*) sehingga `window.crypto.subtle` bernilai `undefined`. Akibatnya, pemanggilan `window.crypto.subtle.generateKey` melempar `TypeError` dan memblokir proses inisialisasi maupun pendaftaran layar.
+* **Integrasi Mesin Kriptografi Universal Pure-JS (`@noble/curves/nist.js`)**:
+  * Mengintegrasikan pustaka kriptografi pure JavaScript `@noble/curves` yang bebas dependensi biner (*zero-dependency*).
+  * Memperbarui `WebKeyStoreAdapter` di `apps/web/src/adapters/web.ts`:
+    * Mendeteksi keberadaan `window.crypto.subtle` secara dinamis.
+    * Jika `subtle` tersedia (misal di `localhost` atau `https`), adaptor tetap memanfaatkan akselerasi perangkat keras WebCrypto bawaan peramban.
+    * Jika `subtle` tidak tersedia (misal saat diakses melalui IP LAN, Smart TV browser, atau WebView), adaptor secara otomatis beralih ke mesin kriptografi pure-JS `@noble/curves` NIST P-256.
+    * Penandatanganan pesan IEEE P1363 (64 byte) dan pembuatan pasangan kunci JWK (`x`, `y`, `d`) menghasilkan keluaran kriptografi yang 100% kompatibel dengan verifikasi kriptografi server.
+  * Pasangan kunci tetap dipersistensikan secara aman ke `localStorage.device_key_pair_jwk`, menjamin identitas layar tidak berubah saat halaman dimuat ulang.
+
+---
+
+## Iterasi 28 — Panduan Komprehensif Instalasi Dependensi, Pengoperasian Multiplatform (npm), & Persyaratan Jaringan
+* **Penyusunan Dokumentasi Terpadu di Tiga Tingkat Repositori**:
+  * **Root [`README.md`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/README.md)**:
+    * Menyajikan arsitektur sistem menyeluruh, panduan instalasi dependensi menggunakan `npm install` dan `pnpm install`.
+    * Panduan memulai dan mematikan layanan menggunakan `npm start` dan `npm run stop` untuk kedua aplikasi.
+    * Spesifikasi persyaratan jaringan lengkap: topologi outbound-only, port 3000 (server) & port 5174 (node), dukungan HTTP Range Requests (status 206), WebSocket RFC 6455 subprotokol `signage.v1`, dan toleransi timeout proxy.
+  * **Server [`signage-server/README.md`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-server/README.md)**:
+    * Daftar dependensi pustaka Fastify, WebSocket, Zod, crypto, dan React CMS.
+    * Langkah instalasi sistem dan dependensi untuk Linux (Ubuntu/Debian, Fedora/RHEL), Microsoft Windows, dan Apple macOS.
+    * Cara menjalankan via `npm start`, mode dev CMS, serta cara mematikan via `npm run stop`, `pkill`, PowerShell, atau PM2.
+  * **Node [`signage-node/README.md`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-node/README.md)**:
+    * Rincian dependensi kriptografi universal `@noble/curves` dan `@noble/hashes` (bebas kendala non-secure context LAN), IndexedDB offline cache, dan Web Kiosk Player.
+    * Panduan instalasi dan peluncuran Kiosk browser fullscreen (`--kiosk --autoplay-policy=no-user-gesture-required`) pada Ubuntu, Debian, Fedora, Raspberry Pi OS (Bookworm 64-bit), Windows 10/11/IoT, dan macOS.
+    * Perintah `npm start` dan cara mematikan layanan via `npm run stop`, PowerShell, maupun tombol pintasan keyboard.
+
+* **Penyebab Peringatan `10de:2191, driver (null)`**:
+  * Laptop/komputer menggunakan arsitektur *Hybrid GPU*:
+    * **AMD Radeon Vega Series** (PCI ID `1002:1636` / driver kernel `amdgpu` / Mesa radeonsi) sebagai GPU terintegrasi (iGPU) yang mengendalikan layar tampilan utama.
+    * **NVIDIA GeForce GTX 1660 Ti Mobile** (PCI ID `10de:2191` / driver kernel `nvidia` proprietary) sebagai discrete GPU (dGPU).
+  * Saat WebKit2GTK / Mesa menginisialisasi pustaka GLX/EGL, Mesa memindai seluruh *file descriptor* perangkat render (`/dev/dri/renderD128` dan `renderD129`).
+  * Ketika Mesa DRI mencoba memeriksa node render milik kartu NVIDIA yang menggunakan driver biner proprietary (bukan driver open-source Nouveau/NVK), Mesa mencetak peringatan ke stderr: `pci id for fd ...: 10de:2191, driver (null)`.
+* **Solusi yang Diterapkan**:
+  * Pada [`apps/desktop/src-tauri/src/main.rs`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-node/apps/desktop/src-tauri/src/main.rs), menambahkan pemilihan perangkat adapter grafis yang aktif:
+    ```rust
+    if std::path::Path::new("/dev/dri/by-path/pci-0000:06:00.0-render").exists() {
+        if env::var("DRI_PRIME").is_err() {
+            env::set_var("DRI_PRIME", "pci-0000_06_00_0");
+        }
+    }
+    ```
+  * Menetapkan `DRI_PRIME` secara tepat ke adapter GPU AMD (`pci-0000:06:00.0`) mengarahkan loader Mesa untuk langsung mengaitkan pipeline rendering GL/EGL dengan driver `amdgpu` & `radeonsi` tanpa menginterogasi node NVIDIA proprietary yang tidak memiliki driver DRI Mesa, sehingga menghilangkan pesan warning tersebut dan memastikan performa komposit grafis tetap optimal.
+
+* **Pemeriksaan Arsitektur Web Player, Protokol, dan Cache di Tauri Desktop**:
+  * **Verifikasi GPU & Driver Akselerasi**: Berdasarkan audit `glxinfo`, sistem menggunakan GPU **AMD Radeon Graphics (Renoir / radeonsi)** dengan dukungan Mesa 26.0 Core Profile 4.6 yang aktif.
+  * **Penyebab Gejala Video Patah-Patah**:
+    1. Pada WebKit2GTK, elemen `<video>` yang tidak memiliki petunjuk compositing layer GPU akan di-blit kembali ke memori sistem (CPU framebuffer copy) sebelum ditampilkan ke layar, menimbulkan jeda mikro (*micro-stutters* / frame drops).
+    2. Konfigurasi `LIBVA_DRIVER_NAME` belum diinisialisasi secara eksplisit ke driver grafis AMD (`radeonsi`), sehingga GStreamer sempat mencoba mencari driver generic sebelum beralih ke radeonsi.
+    3. Mode force compositing WebKit belum aktif secara penuh di runtime desktop Linux.
+* **Perbaikan Teknis yang Diimplementasikan**:
+  * **Optimasi Layer GPU Compositing di CSS Renderer (`renderer.ts`)**:
+    * Menambahkan properti CSS `transform: translateZ(0); will-change: transform; backface-visibility: hidden;` pada elemen `<video>`. Properti ini memaksa WebKit dan sistem windowing X11/Wayland membuat layer tekstur grafis perangkat keras terisolasi (hardware texture overlay), menghilangkan latensi blitting CPU.
+  * **Inisialisasi Variabel Lingkungan VA-API & WebKit di Rust (`src-tauri/src/main.rs`)**:
+    * Menetapkan `LIBVA_DRIVER_NAME=radeonsi` untuk GPU AMD Radeon.
+    * Menetapkan `WEBKIT_FORCE_COMPOSITING_MODE=1` untuk memaksa akselerasi perangkat keras 2D dan 3D di seluruh viewport jendela kiosk.
+  * **Verifikasi Mekanisme Cache & Storage Offline**:
+    * Memastikan seluruh berkas video yang tersimpan di IndexedDB (`SignageAssetsDB`) dibaca langsung ke memori lokal via `Blob URL` (`URL.createObjectURL`), menjamin tidak ada latensi I/O jaringan atau bottleneck bandwidth server saat pemutaran berulang.
+
+* **Akar Masalah `WebKit wasn't able to find a WebVTT encoder ... unless gst-plugins-bad is installed`**:
+  * Engine WebKit2GTK menggunakan GStreamer untuk menangani seluruh *media pipeline* elemen `<video>` HTML5, termasuk decoding audio/video, perayapan durasi (*seeking*), dan parsing sinkronisasi teks/subtitle (WebVTT / cues).
+  * Komponen encoder dan parser WebVTT serta codec kontainer MP4/WebM lanjutan pada GStreamer berada di dalam paket `gstreamer1.0-plugins-bad`.
+  * Karena paket ini belum terpasang di sistem, WebKit mencetak peringatan ke konsol setiap kali elemen video diinisialisasi atau berganti item.
+* **Solusi & Pemasangan**:
+  * Memasang paket `gstreamer1.0-plugins-bad` bersamaan dengan `gstreamer1.0-vaapi` via `apt`:
+    ```bash
+    sudo apt update && sudo apt install -y gstreamer1.0-plugins-bad gstreamer1.0-vaapi
+    ```
+  * Memperbarui daftar dependensi prasyarat Linux pada [`signage-node/README.md`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-node/README.md#L180-L200) agar mencakup seluruh set plugin multimedia GStreamer lengkap (`base`, `good`, `bad`, `ugly`, `libav`, `gl`, dan `vaapi`).
+
+* **Akar Masalah Lag Parah pada Pemutaran Video di `pnpm tauri dev`**:
+  * Pada Linux, Tauri menggunakan engine peramban WebKit2GTK. Secara default pada lingkungan desktop tertentu (seperti X11 atau sesi hybrid GPU Intel/NVIDIA), WebKit2GTK dapat berjalan dalam mode *software rendering* (*software compositing fallback*).
+  * Tanpa akselerasi grafis perangkat keras (OpenGL/EGL via Mesa dan GStreamer VA-API), proses *decoding* video H.264 beresolusi tinggi (1080p/4K) dan *frame blitting* ditanggung sepenuhnya oleh CPU melalui software decoder (libav/swscale), menyebabkan penggunaan CPU 100% dan *frame drop* / lag yang sangat parah.
+* **Solusi Akselerasi Hardware WebKit2GTK & Konfigurasi Engine**:
+  * **Inisialisasi Environment Variables di Rust (`src-tauri/src/main.rs`)**:
+    * Menambahkan fungsi `configure_hardware_acceleration()` sebelum pembuatan jendela webview:
+      * `WEBKIT_DISABLE_COMPOSITING_MODE=0`: Memaksa WebKit2GTK menggunakan akselerasi grafis *hardware compositing*.
+      * `GST_GL_ENABLE=1`: Mengaktifkan akselerasi OpenGL/EGL pada pipeline multimedia GStreamer.
+  * **Paket Tambahan Linux untuk Decoding Hardware (Opsional & Direkomendasikan)**:
+    * `gstreamer1.0-vaapi`, `mesa-va-drivers`, dan `intel-media-va-driver` untuk decoding video langsung melalui chip GPU/VPU hardware.
+* **Dukungan Cache & Pemutaran Offline-First dari Storage Lokal**:
+  * `WebStorageAdapter` (`apps/web/src/adapters/web.ts`) menyimpan seluruh berkas video yang berhasil diunduh ke **IndexedDB (`SignageAssetsDB`)** dalam format `Blob`.
+  * Saat pemutaran video berjalan, berkas diputar dari memori lokal / IndexedDB cache via `URL.createObjectURL(blob)`, bukan melakukan streaming berulang dari jaringan internet/server.
+  * Jika server CMS mati atau koneksi terputus, video tetap berputar mulus tanpa jeda dari cache lokal.
+
+* **Akar Masalah `error: OUT_DIR env var is not set, do you have a build script?`**:
+  * Makro `tauri::generate_context!()` pada `src/main.rs` membaca berkas konfigurasi, manifest izin aplikasi, dan aset ikon yang di-generate pada saat proses build.
+  * Makro tersebut bergantung pada environment variable `OUT_DIR` yang hanya disediakan oleh Cargo jika crate memiliki build script yang tereksekusi.
+  * Sebelumnya, repositori `src-tauri` belum memiliki berkas `build.rs` dan deklarasi eksplisit `build = "build.rs"` pada `Cargo.toml`.
+* **Solusi & Dependensi Terkait**:
+  1. **Dependensi Kompilasi (`[build-dependencies]`)**:
+     * `tauri-build = { version = "2.1", features = [] }` wajib ada di bagian `[build-dependencies]` berkas `Cargo.toml`.
+  2. **Deklarasi `build = "build.rs"`**:
+     * Menambahkan baris `build = "build.rs"` di bawah blok `[package]` pada [`apps/desktop/src-tauri/Cargo.toml`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-node/apps/desktop/src-tauri/Cargo.toml#L7).
+  3. **Penyediaan `build.rs`**:
+     * Membuat berkas [`apps/desktop/src-tauri/build.rs`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-node/apps/desktop/src-tauri/build.rs) yang memanggil `tauri_build::build()`.
+  4. **Penyediaan Aset Ikon Aplikasi**:
+     * Menyediakan berkas ikon standar (`icons/icon.png`, `128x128.png`, `32x32.png`, `icon.ico`, `icon.icns`) yang diakses oleh `tauri-build` saat menyusun paket aplikasi.
+  * Hasil: Kompilasi `cargo check` dan proses build desktop shell berhasil 100% tanpa error (`Finished dev profile target(s)`).
+
+* **Penyebab `Error Found version mismatched Tauri packages (tauri v2.0.0 : @tauri-apps/api v2.12.5)`**:
+  * Di `apps/desktop/src-tauri/Cargo.toml`, dependensi Rust `tauri` awalnya disetel ke `version = "2.0.0"`. Sementara di `package.json`, `@tauri-apps/cli` dan `@tauri-apps/api` mengunduh rilis `2.12.x`.
+  * Tauri v2 mewajibkan keselarasan versi mayor/minor antara crate Rust dan paket NPM.
+  * Solusi: Memperbarui `Cargo.toml` agar mengizinkan versi kompatibel `tauri = { version = "2.1", features = [] }` dan `tauri-build = { version = "2.1", features = [] }`. Hasil kompilasi Rust sekarang secara otomatis selaras dengan `tauri v2.12.7` dan `tauri-cli 2.12.6`.
+* **Penyebab `Warn Waiting for your frontend dev server to start on http://localhost:5173/...`**:
+  * Konfigurasi awal `tauri.conf.json` menetapkan `devUrl: "http://localhost:5173"` tanpa mendeklarasikan `beforeDevCommand`. Akibatnya, Tauri CLI menunggu dev server eksternal yang belum dinyalakan secara manual.
+  * Solusi:
+    * Menambahkan `beforeDevCommand: "pnpm --filter @signage/web dev"`.
+    * Menambahkan `beforeBuildCommand: "pnpm --filter @signage/web build"`.
+    * Memperbarui `devUrl: "http://localhost:5174"` (port standar web player signage-node) dan `frontendDist: "../../web/dist"`.
+    * Menyediakan skrip kompilasi `build.rs` (`tauri_build::build()`) dan ikon aplikasi standar (`src-tauri/icons/icon.png`) sehingga proses kompilasi native Tauri berjalan 100% tervalidasi.
+
+* **Akar Masalah `failed to run command cargo metadata ... No such file or directory (os error 2)`**:
+  * Perintah `pnpm tauri dev` mengeksekusi Tauri CLI v2 (`@tauri-apps/cli`).
+  * Tauri CLI membutuhkan utilitas kompilasi `cargo` (Rust package manager) untuk membaca konfigurasi workspace `apps/desktop/src-tauri/Cargo.toml` dan mengompilasi biner desktop shell native.
+  * Pada sistem pengujian, toolchain Rust (`cargo` dan `rustc`) belum terpasang atau belum diekspor ke variabel `$PATH` lingkungan shell, sehingga memunculkan galat `os error 2 (No such file or directory)`.
+* **Dokumentasi Persyaratan Dependensi Berdasarkan Platform OS**:
+  * **Rust Toolchain (Universal Semua OS)**:
+    * Instalasi via Rustup: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+    * Muat environment: `source "$HOME/.cargo/env"`
+    * Verifikasi: `cargo --version` dan `rustc --version`
+  * **Ubuntu Linux**:
+    * Membutuhkan pustaka pengembangan WebKit2GTK, GTK3, AppIndicator, dan build-essential:
+      ```bash
+      sudo apt update && sudo apt install -y build-essential curl wget file libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      ```
+  * **Microsoft Windows**:
+    * C++ Build Tools via Visual Studio Installer (workload *"Desktop development with C++"*).
+    * WebView2 Runtime bawaan sistem.
+    * Target toolchain: `rustup default stable-x86_64-pc-windows-msvc`.
+  * **Apple macOS**:
+    * Xcode Command Line Tools: `xcode-select --install`.
+    * Target toolchain: `rustup default stable`.
+* **Pencatatan Dokumentasi**:
+  * Menambahkan sub-bagian lengkap pada [`signage-node/README.md`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-node/README.md#L163-L215) di bawah Bagian *C. Menjalankan & Menghentikan Shell Desktop Tauri*.
+
+* **Penyebab Audio Mati Saat Media Pertama Kali Dijalankan**:
+  * Sebelumnya, elemen video disetel dengan atribut `muted` di HTML template `renderer.ts` serta diatur `video.muted = true` pada awal pemutaran untuk menghindari penolakan browser.
+* **Strategi Audio-First Autoplay**:
+  * Menghapus atribut `muted` dari template elemen `<video>` di `packages/player-core/src/renderer.ts`.
+  * Memperbarui `apps/web/src/main.ts`:
+    * Setiap kali media video disiapkan, volume diatur (`video.volume = 0.8`) dan peramban secara langsung mencoba memutar dengan audio aktif (`video.muted = false; video.play()`).
+    * **Jika peramban mengizinkan audio otomatis** (misalnya konfigurasi peramban signage, flag autoplay disetel allow, atau perangkat digital signage dedicated), audio langsung aktif sejak detik pertama tanpa perlu interaksi pengguna.
+    * **Jika peramban menerapkan proteksi ketat (*strict autoplay policy*)**: kegagalan suara ditangkap secara *graceful* tanpa memutus penayangan video; video tetap diputar dan muncul lencana interaktif elegan di bagian bawah layar: `"🔊 Klik di mana saja untuk mengaktifkan audio layar"`.
+    * Satu klik atau sentuhan di mana saja pada layar monitor akan seketika menyuarakan audio dan menyembunyikan lencana tersebut.
+
+* **Standardisasi Kriptografi & Fallback Non-Secure Context**:
+  * Pustaka `@noble/curves` (NIST P-256 ECDSA) dan `@noble/hashes` (PBKDF2-SHA256 & SHA-256) beroperasi 100% berbasis pure JavaScript tanpa dependensi biner/native. Hal ini menjamin pairing, penandatanganan REST header, verifikasi manifes, dan validasi hash berkas aset berjalan konsisten di Firefox (Gecko), Safari (WebKit), Chrome/Edge/Opera (Blink), serta WebView pada Smart TV.
+* **Atribut Media Cross-Browser & Anti-Sleep (Wake Lock)**:
+  * Menambahkan atribut standar video HTML5: `playsinline`, `webkit-playsinline`, `x5-playsinline`, `preload="auto"`, `disablepictureinpicture`, dan `controlslist="nodownload nofullscreen noremoteplayback"` pada `renderer.ts`.
+  * Mengintegrasikan Screen Wake Lock API (`navigator.wakeLock.request('screen')`) dengan pemulihan otomatis saat tab menjadi aktif kembali (`visibilitychange`). Ini mencegah layar monitor signage masuk ke mode redup (*sleep/dim*) pada peramban Edge, Chrome, dan Opera.
+* **Penanganan Event Interaksi Multi-Input**:
+  * Mendukung event `click`, `keydown`, dan `touchstart` (untuk monitor touchscreen / tablet). Satu interaksi pengguna pada peramban apa pun akan seketika mengaktifkan audio playlist tanpa melanggar kebijakan autoplay masing-masing vendor browser.
+* **Penyimpanan Aset Offline Berbasis IndexedDB + Blob URL**:
+  * `WebStorageAdapter` menggunakan IndexedDB standar W3C yang didukung penuh di Firefox, Safari, Edge, Chrome, dan Opera, dengan fallback memori internal apabila IndexedDB dibatasi pada mode penyamaran (*private browsing*).
+
+* **Akar Masalah `The play() request was interrupted because the media was removed from the document` & `Unmuting failed`**:
+  1. Pada `packages/player-core/src/player.ts`, ketika manifes aktif diperbarui (`onManifestActivated`), callback `scheduler.setManifest(manifest)` memanggil `evaluate(true)` yang sudah memicu `onItemChange`. Namun, setelah itu kode secara redundan memanggil `this.onItemChangeHandler?.(currentItem, 0)` sekali lagi. Akibatnya, elemen video HTML yang baru saja dimasukkan ke dalam DOM dan sedang memulai pemutaran (`play()`) langsung ditimpa dan dihapus oleh panggilan render kedua, sehingga peramban melemparkan `AbortError: The play() request was interrupted because the media was removed from the document`.
+  2. Kebijakan keamanan peramban (*Autoplay Policy*) secara ketat melarang pemutaran media bersuara (audio) secara otomatis sebelum pengguna melakukan interaksi (seperti klik layar, ketukan layar sentuh, atau tombol keyboard). Kode sebelumnya mencoba langsung mengubah `video.muted = false` segera setelah `play().then(...)`, yang otomatis memicu peringatan browser dan menjeda video.
+* **Solusi Penanganan Siklus Hidup Media & Autoplay**:
+  * **Pencegahan Redundant Render (`main.ts` & `player.ts`)**:
+    * Menghapus pemanggilan duplikat `onItemChangeHandler` di `onManifestActivated` pada `player.ts`.
+    * Di `main.ts`, melacak `currentRenderedItemId`. Jika ID item yang akan dirender sama persis dengan yang sedang aktif di layar, rendering diabaikan agar elemen video tidak dicabut dari DOM.
+  * **Pelacakan Status Interaksi Pengguna (`hasUserInteracted`)**:
+    * Menambahkan listener global untuk *event* `click`, `keydown`, dan `touchstart`.
+    * Sebelum ada interaksi pengguna, video selalu diputar dalam mode `muted = true` (yang dijamin 100% diizinkan oleh kebijakan autoplay seluruh peramban modern).
+    * Ketika pengguna berinteraksi (misalnya mengklik di mana saja pada layar monitor atau menekan tombol), sistem menandai `hasUserInteracted = true` dan mengaktifkan suara (*unmute*) secara mulus tanpa melanggar kebijakan peramban.
+    * Mengisolasi penanganan error: `AbortError` diabaikan dengan aman saat elemen diganti secara wajar.
+
+* **Akar Masalah `No crypto implementation available for SHA-256`**:
+  * Pada `packages/protocol/src/crypto.ts`, fungsi `hashSha256Hex` dan `hashSha256HexAsync` sebelumnya hanya mengandalkan Node.js `node:crypto` atau WebCrypto `globalThis.crypto?.subtle?.digest`.
+  * Ketika Web Player dijalankan di peramban pada alamat IP jaringan lokal (seperti `http://192.168.103.173:5174/`), peramban mengklasifikasikan halaman sebagai *non-secure context*. Pada konteks ini, `crypto.subtle` tidak disediakan oleh peramban.
+  * Ketika proses sinkronisasi manifes mengunduh aset media dan memverifikasi integritas hash SHA-256 (`SyncEngine.downloadAsset` $\to$ `hashSha256HexAsync(buffer)`), fungsi melempar `Error: No crypto implementation available for SHA-256`, sehingga sinkronisasi dan penayangan playlist gagal.
+* **Solusi Universal Pure-JS (`@noble/hashes/sha2.js`)**:
+  * Menambahkan pustaka `@noble/hashes` pada `@signage/protocol` di kedua repositori (`signage-node` dan `signage-server`).
+  * Memperbarui `hashSha256Hex` dan `hashSha256HexAsync` pada `packages/protocol/src/crypto.ts`:
+    * Jika `crypto.createHash` (Node.js) atau `crypto.subtle.digest` (WebCrypto di localhost/HTTPS) tersedia, fungsi tetap menggunakan akselerasi tersebut.
+    * Jika tidak tersedia (pada peramban via IP LAN atau perangkat TV berbasis HTTP), fungsi secara otomatis menggunakan `sha256` dari `@noble/hashes/sha2.js` dan `bytesToHex` dari `@noble/hashes/utils.js`.
+  * Seluruh 17 uji kepatuhan kontrak dan integrasi `signage-node` serta seluruh 37 uji `signage-server` lulus dengan status hijau (100% passing).
+
+* **Akar Masalah `TypeError: pbkdf2Sync is not a function`**:
+  * Pada `packages/player-core/src/lock.ts`, fungsi penurunan kunci PIN (`derivePbkdf2Sha256`) sebelumnya memiliki fallback Node.js:
+    ```ts
+    const { pbkdf2Sync } = await import('node:crypto');
+    const derived = pbkdf2Sync(pin, saltBytes, iterations, 32, 'sha256');
+    ```
+  * Ketika aplikasi dijalankan pada browser di lingkungan non-secure context (seperti akses melalui IP LAN `http://192.168.103.173:5174/`), `globalThis.crypto?.subtle` bernilai `undefined`.
+  * Akibatnya, alur eksekusi masuk ke blok fallback yang mencoba mengimpor `node:crypto`. Di dalam peramban (bundler Vite), modul `node:crypto` di-stub menjadi objek kosong `{}` sehingga `pbkdf2Sync` bernilai `undefined`, yang menimbulkan galat `TypeError: pbkdf2Sync is not a function` saat tombol "Mulai Setup Layar" diklik.
+* **Integrasi `@noble/hashes` untuk PBKDF2-SHA256**:
+  * Memasang dependensi `@noble/hashes` pada paket `packages/player-core`.
+  * Memperbarui `derivePbkdf2Sha256` di `lock.ts`:
+    * Jika `crypto.subtle` tersedia dan sukses menjalankan `deriveBits`, digunakan akselerasi WebCrypto bawaan browser.
+    * Jika `crypto.subtle` tidak tersedia (atau gagal karena konteks HTTP LAN), fallback secara otomatis beralih ke implementasi pure-JS `pbkdf2` dan `sha256` dari `@noble/hashes/pbkdf2.js` dan `@noble/hashes/sha2.js`.
+  * Menguji keselarasan hasil turunan bit PBKDF2-SHA256 pada 600.000 iterasi dengan `dkLen: 32` antara `@noble/hashes` dan Node.js `node:crypto.pbkdf2Sync`, yang terbukti 100% identik secara byte-for-byte.
+  * Seluruh 17 unit test pada `signage-node` (termasuk pembuatan dan validasi verifier PIN) lulus dengan status hijau.
+

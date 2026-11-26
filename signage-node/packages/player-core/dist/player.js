@@ -55,11 +55,8 @@ export class PlayerCore {
                 if (manifest.pin_verifier) {
                     this.lock.setPinVerifier(manifest.pin_verifier);
                 }
-                // Immediately trigger render for newly activated manifest
-                const currentItem = this.scheduler.getCurrentItem();
-                if (currentItem) {
-                    this.onItemChangeHandler?.(currentItem, 0);
-                }
+                // Note: scheduler.setManifest(manifest) already calls evaluate(true) which invokes onItemChange.
+                // We do not redundantly invoke onItemChangeHandler here to prevent aborting active media elements.
             },
             onDeviceUnpaired: (reason) => {
                 this.onDeviceUnpairedHandler?.(reason);

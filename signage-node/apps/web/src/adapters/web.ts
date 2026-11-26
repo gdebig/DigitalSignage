@@ -5,7 +5,8 @@ import type {
   DeviceInfoAdapter
 } from '@signage/player-core';
 import type { Capabilities } from '@signage/protocol';
-import { derToP1363, base64UrlEncode } from '@signage/protocol';
+import { derToP1363, base64UrlEncode, base64UrlDecode } from '@signage/protocol';
+import { p256 } from '@noble/curves/nist.js';
 
 export class WebNetAdapter implements NetAdapter {
   async fetch(url: string, init?: RequestInit) {
@@ -31,30 +32,50 @@ export class WebNetAdapter implements NetAdapter {
 
 export class WebKeyStoreAdapter implements KeyStoreAdapter {
   private keyPair: CryptoKeyPair | null = null;
+  private fallbackSecretKey: Uint8Array | null = null;
+  private cachedPublicKeyJwk: JsonWebKey | null = null;
 
   async init() {
-    if (this.keyPair) return;
+    if (this.keyPair || this.fallbackSecretKey) return;
 
+    const hasSubtle = typeof window !== 'undefined' && !!window.crypto && !!window.crypto.subtle;
+
+    // 1. Try restoring from localStorage
     try {
       const saved = localStorage.getItem('device_key_pair_jwk');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.privateKey && parsed.publicKey) {
-          const privKey = await window.crypto.subtle.importKey(
-            'jwk',
-            parsed.privateKey,
-            { name: 'ECDSA', namedCurve: 'P-256' },
-            true,
-            ['sign']
-          );
-          const pubKey = await window.crypto.subtle.importKey(
-            'jwk',
-            parsed.publicKey,
-            { name: 'ECDSA', namedCurve: 'P-256' },
-            true,
-            ['verify']
-          );
-          this.keyPair = { privateKey: privKey, publicKey: pubKey };
+        if (parsed.publicKey) {
+          this.cachedPublicKeyJwk = parsed.publicKey;
+        }
+
+        // If WebCrypto is available and privateKey is present
+        if (hasSubtle && parsed.privateKey && parsed.publicKey) {
+          try {
+            const privKey = await window.crypto.subtle.importKey(
+              'jwk',
+              parsed.privateKey,
+              { name: 'ECDSA', namedCurve: 'P-256' },
+              true,
+              ['sign']
+            );
+            const pubKey = await window.crypto.subtle.importKey(
+              'jwk',
+              parsed.publicKey,
+              { name: 'ECDSA', namedCurve: 'P-256' },
+              true,
+              ['verify']
+            );
+            this.keyPair = { privateKey: privKey, publicKey: pubKey };
+            return;
+          } catch (importErr) {
+            console.warn('WebCrypto importKey failed, attempting fallback restore:', importErr);
+          }
+        }
+
+        // If fallback secret key is stored (d parameter in JWK)
+        if (parsed.privateKey && parsed.privateKey.d) {
+          this.fallbackSecretKey = base64UrlDecode(parsed.privateKey.d);
           return;
         }
       }
@@ -62,44 +83,113 @@ export class WebKeyStoreAdapter implements KeyStoreAdapter {
       console.warn('Failed to load saved key pair, generating new one:', e);
     }
 
-    this.keyPair = await window.crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true, // extractable to persist across reloads
-      ['sign', 'verify']
-    );
+    // 2. Generate new key pair
+    if (hasSubtle) {
+      try {
+        this.keyPair = await window.crypto.subtle.generateKey(
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          true,
+          ['sign', 'verify']
+        );
+
+        const privJwk = await window.crypto.subtle.exportKey('jwk', this.keyPair.privateKey);
+        const pubJwk = await window.crypto.subtle.exportKey('jwk', this.keyPair.publicKey);
+        this.cachedPublicKeyJwk = pubJwk;
+
+        localStorage.setItem(
+          'device_key_pair_jwk',
+          JSON.stringify({
+            privateKey: privJwk,
+            publicKey: pubJwk
+          })
+        );
+        return;
+      } catch (genErr) {
+        console.warn('WebCrypto generateKey failed, falling back to pure-JS ECDSA P-256:', genErr);
+      }
+    }
+
+    // 3. Fallback: Generate via pure-JS @noble/curves NIST P-256
+    // Works reliably in non-secure contexts (HTTP, IP addresses, WebViews)
+    const key = p256.keygen();
+    this.fallbackSecretKey = key.secretKey;
+    const pubUncompressed = p256.getPublicKey(key.secretKey, false); // 65 bytes
+    const x = pubUncompressed.slice(1, 33);
+    const y = pubUncompressed.slice(33, 65);
+
+    const pubJwk: JsonWebKey = {
+      kty: 'EC',
+      crv: 'P-256',
+      x: base64UrlEncode(x),
+      y: base64UrlEncode(y)
+    };
+    const privJwk: JsonWebKey = {
+      ...pubJwk,
+      d: base64UrlEncode(key.secretKey)
+    };
+    this.cachedPublicKeyJwk = pubJwk;
 
     try {
-      const privJwk = await window.crypto.subtle.exportKey('jwk', this.keyPair.privateKey);
-      const pubJwk = await window.crypto.subtle.exportKey('jwk', this.keyPair.publicKey);
-      localStorage.setItem('device_key_pair_jwk', JSON.stringify({
-        privateKey: privJwk,
-        publicKey: pubJwk
-      }));
-    } catch (e) {
-      console.warn('Failed to persist key pair:', e);
+      localStorage.setItem(
+        'device_key_pair_jwk',
+        JSON.stringify({
+          privateKey: privJwk,
+          publicKey: pubJwk
+        })
+      );
+    } catch (persistErr) {
+      console.warn('Failed to persist fallback key pair:', persistErr);
     }
   }
 
   async clearKeys() {
     this.keyPair = null;
+    this.fallbackSecretKey = null;
+    this.cachedPublicKeyJwk = null;
     localStorage.removeItem('device_key_pair_jwk');
   }
 
   async getPublicKeyJwk(): Promise<JsonWebKey> {
-    if (!this.keyPair) await this.init();
-    return await window.crypto.subtle.exportKey('jwk', this.keyPair!.publicKey);
+    if (!this.keyPair && !this.fallbackSecretKey) {
+      await this.init();
+    }
+    if (this.cachedPublicKeyJwk) {
+      return this.cachedPublicKeyJwk;
+    }
+    if (this.keyPair && window.crypto?.subtle) {
+      this.cachedPublicKeyJwk = await window.crypto.subtle.exportKey('jwk', this.keyPair.publicKey);
+      return this.cachedPublicKeyJwk;
+    }
+    throw new Error('Key pair initialization failed: no public key available');
   }
 
   async signP1363(data: string | Uint8Array): Promise<string> {
-    if (!this.keyPair) await this.init();
+    if (!this.keyPair && !this.fallbackSecretKey) {
+      await this.init();
+    }
     const encoded = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-    // WebCrypto ECDSA sign natively outputs IEEE P1363 format (r || s, 64 bytes)
-    const sig = await window.crypto.subtle.sign(
-      { name: 'ECDSA', hash: { name: 'SHA-256' } },
-      this.keyPair!.privateKey,
-      encoded as any
-    );
-    return base64UrlEncode(new Uint8Array(sig));
+
+    // Use WebCrypto if available
+    if (this.keyPair && window.crypto?.subtle) {
+      try {
+        const sig = await window.crypto.subtle.sign(
+          { name: 'ECDSA', hash: { name: 'SHA-256' } },
+          this.keyPair.privateKey,
+          encoded as any
+        );
+        return base64UrlEncode(new Uint8Array(sig));
+      } catch (signErr) {
+        console.warn('WebCrypto subtle.sign failed, trying pure-JS fallback:', signErr);
+      }
+    }
+
+    // Fallback: Pure-JS signing via @noble/curves P-256
+    if (this.fallbackSecretKey) {
+      const sigBytes = p256.sign(encoded, this.fallbackSecretKey);
+      return base64UrlEncode(sigBytes);
+    }
+
+    throw new Error('No private key available to sign message');
   }
 }
 
