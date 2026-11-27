@@ -36,9 +36,15 @@ Sebelum memulai, pastikan mesin server dan mesin layar Anda telah terpasang pera
 * **Perangkat Lunak**: **Node.js LTS** (versi 20 atau 22) & **Git**.
 
 ### B. Untuk Layar / Display Player (`signage-node`):
-* **OS**: Linux (Ubuntu Desktop, Debian, Fedora, Raspberry Pi OS 64-bit), Windows 10/11/IoT Enterprise, atau macOS.
-* **Hardware**: Komputer mini / PC Kiosk dengan output HDMI (audio & video ke TV), minimal 2 GB RAM.
-* **Perangkat Lunak**: **Node.js LTS** dan **Google Chrome / Chromium**.
+* **OS**: Linux (Ubuntu Desktop 20.04/22.04/24.04 LTS, Debian 11/12, Fedora 39/40, Raspberry Pi OS 64-bit), Windows 10/11/IoT Enterprise, atau macOS.
+* **Hardware**: Komputer mini / PC Kiosk / Raspberry Pi 4/5 dengan output HDMI (audio & video ke TV), minimal 2 GB RAM (rekomendasi 4 GB).
+* **Perangkat Lunak Inti**: **Node.js LTS** (versi 20 atau 22) dan **Google Chrome / Chromium / Edge**.
+* **Pustaka Tambahan Khusus Desktop Shell Tauri 2 (`pnpm tauri dev`)**:
+  * **Rust & Cargo** ($\ge 1.75.0$ via rustup).
+  * **Linux**: `build-essential`, `libwebkit2gtk-4.1-dev` (atau 4.0), `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`.
+  * **Windows**: Visual Studio C++ Build Tools ("Desktop development with C++").
+  * **macOS**: Xcode Command Line Tools (`xcode-select --install`).
+  *(Catatan: Jika menjalankan mode Web Player Kiosk bawaan, pustaka Rust/C++ ini **tidak diperlukan**).*
 
 ---
 
@@ -110,41 +116,86 @@ Lakukan langkah ini di komputer atau mini PC yang terhubung ke monitor TV displa
    ```bash
    npm run build
    ```
-4. **Jalankan layanan Web Player**:
-   ```bash
-   npm start
-   ```
-   *Web Player akan aktif di port `5174`:*
+4. **Pilih Metode Menjalankan Pemutar Layar (Pilih Opsi A atau Opsi B)**:
+
+   Anda dapat menjalankan `signage-node` menggunakan dua metode sesuai kebutuhan perangkat keras:
+
+   #### 🟢 OPSI A: Web Player Kiosk Native (Direkomendasikan — Bebas Dependensi Rust)
+   Metode ini adalah opsi **terbaik dan paling ringan untuk PC display display produksi** (Mini PC, NUC, Raspberry Pi). Tidak memerlukan compiler Rust/C++ yang berat dan langsung memanfaatkan akselerasi hardware grafis 60 FPS:
+   1. Jalankan layanan:
+      ```bash
+      npm start
+      ```
+   2. Buka peramban bawaan dalam mode Layar Penuh Kiosk:
+      * **Linux (Ubuntu / Debian / Raspberry Pi OS)**:
+        ```bash
+        google-chrome --kiosk --noerrdialogs --disable-infobars --no-first-run --autoplay-policy=no-user-gesture-required http://localhost:5174/
+        # Atau jika menggunakan chromium:
+        chromium-browser --kiosk --noerrdialogs --disable-infobars --no-first-run --autoplay-policy=no-user-gesture-required http://localhost:5174/
+        ```
+      * **Microsoft Windows (Command Prompt / PowerShell)**:
+        ```cmd
+        msedge.exe --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
+        :: Atau Google Chrome:
+        chrome.exe --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
+        ```
+      * **Apple macOS**:
+        ```bash
+        /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
+        ```
+      *(Flag `--autoplay-policy=no-user-gesture-required` menjamin video dan suara langsung aktif tanpa interaksi mouse/klik).*
+
+   ---
+
+   #### 🔵 OPSI B: Desktop Shell Tauri 2 (`pnpm tauri dev`)
+   Metode ini menjalankan shell desktop native berbasis Rust. Jika Anda menjalankan perintah `pnpm tauri dev` di mesin yang baru diinstall (*fresh install*), **compiler Rust (`cargo`) dan pustaka C/WebKit wajib terpasang**, jika tidak maka akan muncul error:
    ```text
-   ➜ Local: http://localhost:5174/
-   ➜ Network: http://<IP_KOMPUTER_LAYAR>:5174/
+   failed to run 'cargo metadata' command: No such file or directory (os error 2)
    ```
 
-5. **Buka Tampilan Player di Monitor (Mode Kiosk Otomatis)**:
-   * **Ubuntu / Debian / Raspberry Pi OS**:
-     ```bash
-     google-chrome --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
-     # Atau jika memakai chromium:
-     chromium-browser --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
-     ```
-   * **Microsoft Windows (Command Prompt / Shortcut)**:
-     ```cmd
-     chrome.exe --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
-     ```
-   * **Apple macOS**:
-     ```bash
-     /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
-     ```
-   > [!TIP]
-   > Parameter `--autoplay-policy=no-user-gesture-required` menjamin video langsung diputar beserta **suara/audio aktif** sejak detik pertama tanpa perlu klik manual pada monitor.
+   **1. Panduan Pemasangan Prasyarat Tauri 2:**
 
-   > [!NOTE]
-   > **Jika ingin menjalankan versi Desktop Shell Tauri (`pnpm tauri dev`):**
-   > Pastikan compiler Rust & Cargo telah terpasang. Jika pada mesin baru muncul error `failed to run 'cargo metadata' (os error 2)`, jalankan skrip otomatis:
-   > ```bash
-   > cd signage-node && ./install-tauri-prereqs.sh && source "$HOME/.cargo/env"
-   > ```
-   > Atau cukup gunakan perintah `npm start` di atas yang **bebas dependensi Rust** (*Zero-Rust mode*) untuk display node produksi.
+   * **Cara 1: Pemasangan Otomatis (Linux / macOS)**
+     Jalankan skrip yang telah disediakan di repositori:
+     ```bash
+     cd DigitalSignage/signage-node
+     ./install-tauri-prereqs.sh
+     source "$HOME/.cargo/env"
+     ```
+
+   * **Cara 2: Pemasangan Manual Berdasarkan OS**
+     * **Ubuntu / Debian / Raspberry Pi OS (64-bit)**:
+       ```bash
+       sudo apt update && sudo apt install -y build-essential curl wget file libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       source "$HOME/.cargo/env"
+       ```
+     * **Fedora / Red Hat / CentOS**:
+       ```bash
+       sudo dnf groupinstall -y "C Development Tools and Libraries"
+       sudo dnf install -y curl wget webkit2gtk4.1-devel gtk3-devel libayatana-appindicator-devel librsvg2-devel openssl-devel
+       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       source "$HOME/.cargo/env"
+       ```
+     * **Microsoft Windows (Windows 10 / 11)**:
+       1. Unduh dan pasang **Visual Studio C++ Build Tools** (centang paket *"Desktop development with C++"*).
+       2. Unduh dan jalankan installer Rust dari [https://win.rustup.rs](https://win.rustup.rs) (pilih opsi 1: default).
+       3. Tutup dan buka kembali terminal PowerShell baru, lalu verifikasi dengan `cargo --version`.
+     * **Apple macOS**:
+       ```bash
+       xcode-select --install
+       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       source "$HOME/.cargo/env"
+       ```
+
+   **2. Menjalankan Desktop Shell Tauri:**
+   ```bash
+   cd DigitalSignage/signage-node
+   pnpm start:desktop
+   # Atau:
+   cd apps/desktop && pnpm tauri dev
+   ```
+   *(Aplikasi secara otomatis menyalakan dev server dan meluncurkan browser native dalam mode Kiosk fullscreen).*
 
 ---
 
