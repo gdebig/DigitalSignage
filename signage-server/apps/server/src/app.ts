@@ -223,7 +223,10 @@ export function buildApp(config: Config): FastifyInstance {
   }
 
   // 3. Auth & Captcha Endpoints
-  app.get('/api/v1/auth/captcha', async () => {
+  app.get('/api/v1/auth/captcha', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    reply.header('Pragma', 'no-cache');
+    reply.header('Expires', '0');
     const res = captchaService.generate();
     return {
       captcha_id: res.id,

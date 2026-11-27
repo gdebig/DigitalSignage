@@ -69,7 +69,7 @@ export class CaptchaService {
       const rot = Math.floor(Math.random() * 36 - 18);
       const col = colors[Math.floor(Math.random() * colors.length)];
       const fontSize = Math.floor(Math.random() * 6 + 24);
-      charElements += `<text x="${x}" y="${y}" font-family="monospace, sans-serif" font-weight="900" font-size="${fontSize}" fill="${col}" transform="rotate(${rot}, ${x}, ${y})" text-anchor="middle" letter-spacing="2">${char}</text>`;
+      charElements += `<text x="${x}" y="${y}" font-family="monospace, sans-serif" font-weight="900" font-size="${fontSize}" fill="${col}" transform="rotate(${rot} ${x} ${y})" text-anchor="middle" letter-spacing="2">${char}</text>`;
     }
 
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="50" viewBox="0 0 160 50" style="background:#090d16;border-radius:4px;user-select:none;display:block;"><rect width="100%" height="100%" fill="#090d16" rx="4"/>${lines}${dots}${charElements}</svg>`;

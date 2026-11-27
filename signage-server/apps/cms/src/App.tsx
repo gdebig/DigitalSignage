@@ -77,6 +77,7 @@ export default function App() {
   const [captchaSvg, setCaptchaSvg] = useState('');
   const [captchaAnswer, setCaptchaAnswer] = useState('');
   const [captchaLoading, setCaptchaLoading] = useState(false);
+  const [captchaError, setCaptchaError] = useState('');
 
   // Profile modal state
   const [profileModalOpen, setProfileModalOpen] = useState(false);
@@ -158,13 +159,20 @@ export default function App() {
 
   async function fetchCaptcha() {
     setCaptchaLoading(true);
+    setCaptchaError('');
     try {
       const res = await apiFetch('/api/v1/auth/captcha');
-      setCaptchaId(res.captcha_id || res.id);
-      setCaptchaSvg(res.captcha_svg || res.svg);
+      const id = res.captcha_id || res.id;
+      const svg = res.captcha_svg || res.svg;
+      if (!id || !svg) {
+        throw new Error('Respons captcha tidak valid');
+      }
+      setCaptchaId(id);
+      setCaptchaSvg(svg);
       setCaptchaAnswer('');
-    } catch (e) {
+    } catch (e: any) {
       console.warn('Gagal memuat captcha:', e);
+      setCaptchaError(e.message || 'Gagal memuat captcha');
     } finally {
       setCaptchaLoading(false);
     }
@@ -181,11 +189,11 @@ export default function App() {
         }
       } else {
         setCurrentUser(null);
-        fetchCaptcha();
+        await fetchCaptcha();
       }
     } catch {
       setCurrentUser(null);
-      fetchCaptcha();
+      await fetchCaptcha();
     } finally {
       setLoading(false);
     }
@@ -867,7 +875,7 @@ export default function App() {
           <div style={{ display: 'flex', background: '#0f172a', borderRadius: '6px', padding: '0.25rem', marginBottom: '1.5rem', border: '1px solid #334155' }}>
             <button
               type="button"
-              onClick={() => { setIsRegisterMode(false); setLoginError(''); setRegError(''); }}
+              onClick={() => { setIsRegisterMode(false); setLoginError(''); setRegError(''); if (!captchaSvg) fetchCaptcha(); }}
               style={{
                 flex: 1,
                 padding: '0.5rem',
@@ -884,7 +892,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => { setIsRegisterMode(true); setLoginError(''); setRegError(''); }}
+              onClick={() => { setIsRegisterMode(true); setLoginError(''); setRegError(''); if (!captchaSvg) fetchCaptcha(); }}
               style={{
                 flex: 1,
                 padding: '0.5rem',
@@ -946,9 +954,43 @@ export default function App() {
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.65rem' }}>
                   <div
-                    style={{ border: '1px solid #334155', borderRadius: '4px', overflow: 'hidden', minWidth: '160px', height: '50px' }}
-                    dangerouslySetInnerHTML={{ __html: captchaSvg || '<div style="padding:10px;color:#94a3b8;font-size:12px;">Memuat...</div>' }}
-                  />
+                    style={{
+                      border: '1px solid #334155',
+                      borderRadius: '4px',
+                      overflow: 'hidden',
+                      width: '160px',
+                      height: '50px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      background: '#090d16',
+                      cursor: captchaError ? 'pointer' : 'default'
+                    }}
+                    onClick={captchaError ? fetchCaptcha : undefined}
+                    title={captchaError ? 'Klik untuk memuat ulang captcha' : undefined}
+                  >
+                    {captchaLoading ? (
+                      <div style={{ padding: '8px', color: '#38bdf8', fontSize: '11px', textAlign: 'center' }}>
+                        Memuat...
+                      </div>
+                    ) : captchaError ? (
+                      <div style={{ padding: '4px', color: '#ef4444', fontSize: '10px', textAlign: 'center', lineHeight: 1.2 }}>
+                        ⚠️ Gagal memuat.<br /><span style={{ textDecoration: 'underline' }}>Klik coba lagi</span>
+                      </div>
+                    ) : captchaSvg ? (
+                      <div
+                        style={{ width: '160px', height: '50px', display: 'flex' }}
+                        dangerouslySetInnerHTML={{ __html: captchaSvg }}
+                      />
+                    ) : (
+                      <div
+                        style={{ padding: '8px', color: '#38bdf8', fontSize: '11px', textAlign: 'center', cursor: 'pointer' }}
+                        onClick={fetchCaptcha}
+                      >
+                        Klik untuk memuat
+                      </div>
+                    )}
+                  </div>
                   <span style={{ fontSize: '0.75rem', color: '#64748b', lineHeight: 1.3 }}>
                     Ketik 5 karakter yang tampak pada gambar
                   </span>
@@ -1051,9 +1093,43 @@ export default function App() {
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.65rem' }}>
                   <div
-                    style={{ border: '1px solid #334155', borderRadius: '4px', overflow: 'hidden', minWidth: '160px', height: '50px' }}
-                    dangerouslySetInnerHTML={{ __html: captchaSvg || '<div style="padding:10px;color:#94a3b8;font-size:12px;">Memuat...</div>' }}
-                  />
+                    style={{
+                      border: '1px solid #334155',
+                      borderRadius: '4px',
+                      overflow: 'hidden',
+                      width: '160px',
+                      height: '50px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      background: '#090d16',
+                      cursor: captchaError ? 'pointer' : 'default'
+                    }}
+                    onClick={captchaError ? fetchCaptcha : undefined}
+                    title={captchaError ? 'Klik untuk memuat ulang captcha' : undefined}
+                  >
+                    {captchaLoading ? (
+                      <div style={{ padding: '8px', color: '#38bdf8', fontSize: '11px', textAlign: 'center' }}>
+                        Memuat...
+                      </div>
+                    ) : captchaError ? (
+                      <div style={{ padding: '4px', color: '#ef4444', fontSize: '10px', textAlign: 'center', lineHeight: 1.2 }}>
+                        ⚠️ Gagal memuat.<br /><span style={{ textDecoration: 'underline' }}>Klik coba lagi</span>
+                      </div>
+                    ) : captchaSvg ? (
+                      <div
+                        style={{ width: '160px', height: '50px', display: 'flex' }}
+                        dangerouslySetInnerHTML={{ __html: captchaSvg }}
+                      />
+                    ) : (
+                      <div
+                        style={{ padding: '8px', color: '#38bdf8', fontSize: '11px', textAlign: 'center', cursor: 'pointer' }}
+                        onClick={fetchCaptcha}
+                      >
+                        Klik untuk memuat
+                      </div>
+                    )}
+                  </div>
                   <span style={{ fontSize: '0.75rem', color: '#64748b', lineHeight: 1.3 }}>
                     Ketik 5 karakter yang tampak pada gambar
                   </span>

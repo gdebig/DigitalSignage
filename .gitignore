@@ -10,6 +10,7 @@ node_modules/
 .vite/
 **/.vite/
 *.tsbuildinfo
+**/*.tsbuildinfo
 
 # Production build outputs
 dist/
