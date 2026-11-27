@@ -4,6 +4,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::env;
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
 use tauri::Manager;
 
 #[tauri::command]
@@ -52,8 +55,104 @@ fn configure_hardware_acceleration() {
     }
 }
 
+/// Meluncurkan browser bawaan sistem operasi dalam mode Fullscreen / Kiosk
+/// dengan audio policy yang langsung aktif untuk menjamin performa rendering video maksimal.
+fn launch_platform_kiosk_browser(target_url: &str) {
+    let url = target_url.to_string();
+
+    thread::spawn(move || {
+        // Beri jeda 1.5 detik agar frontend web dev server siap menerima koneksi
+        thread::sleep(Duration::from_millis(1500));
+
+        println!("[Tauri Launcher] Meluncurkan peramban native platform untuk: {}", url);
+
+        #[cfg(target_os = "linux")]
+        {
+            // Daftar prioritas browser dengan akselerasi grafis hardware terbaik di Linux
+            let candidates = [
+                ("google-chrome", vec!["--kiosk", "--noerrdialogs", "--disable-infobars", "--no-first-run", "--autoplay-policy=no-user-gesture-required"]),
+                ("google-chrome-stable", vec!["--kiosk", "--noerrdialogs", "--disable-infobars", "--no-first-run", "--autoplay-policy=no-user-gesture-required"]),
+                ("chromium-browser", vec!["--kiosk", "--noerrdialogs", "--disable-infobars", "--no-first-run", "--autoplay-policy=no-user-gesture-required"]),
+                ("chromium", vec!["--kiosk", "--noerrdialogs", "--disable-infobars", "--no-first-run", "--autoplay-policy=no-user-gesture-required"]),
+                ("firefox", vec!["--kiosk"]),
+                ("x-www-browser", vec!["--kiosk"]),
+            ];
+
+            let mut launched = false;
+            for (browser_bin, args) in candidates {
+                let mut cmd = Command::new(browser_bin);
+                for arg in &args {
+                    cmd.arg(arg);
+                }
+                cmd.arg(&url);
+
+                if let Ok(mut child) = cmd.spawn() {
+                    println!("[Tauri Launcher] Berhasil meluncurkan {} dalam mode Kiosk", browser_bin);
+                    launched = true;
+                    let _ = child.wait();
+                    break;
+                }
+            }
+
+            if !launched {
+                // Fallback terakhir menggunakan xdg-open bawaan desktop Linux
+                println!("[Tauri Launcher] Menjalankan fallback default xdg-open...");
+                let _ = Command::new("xdg-open").arg(&url).spawn();
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            // Prioritas Microsoft Edge atau Google Chrome dalam mode Kiosk di Windows
+            let edge_launched = Command::new("msedge.exe")
+                .arg("--kiosk")
+                .arg("--noerrdialogs")
+                .arg("--disable-infobars")
+                .arg("--autoplay-policy=no-user-gesture-required")
+                .arg(&url)
+                .spawn();
+
+            if edge_launched.is_err() {
+                let chrome_launched = Command::new("chrome.exe")
+                    .arg("--kiosk")
+                    .arg("--noerrdialogs")
+                    .arg("--disable-infobars")
+                    .arg("--autoplay-policy=no-user-gesture-required")
+                    .arg(&url)
+                    .spawn();
+
+                if chrome_launched.is_err() {
+                    // Fallback perintah start bawaan Windows shell
+                    let _ = Command::new("cmd")
+                        .args(&["/C", "start", "", &url])
+                        .spawn();
+                }
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            // Meluncurkan Google Chrome dalam mode Kiosk di macOS atau fallback Safari / open
+            let chrome_macos = Command::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+                .arg("--kiosk")
+                .arg("--noerrdialogs")
+                .arg("--disable-infobars")
+                .arg("--autoplay-policy=no-user-gesture-required")
+                .arg(&url)
+                .spawn();
+
+            if chrome_macos.is_err() {
+                let _ = Command::new("open").arg(&url).spawn();
+            }
+        }
+    });
+}
+
 fn main() {
     configure_hardware_acceleration();
+
+    let target_url = "http://localhost:5174/";
+    launch_platform_kiosk_browser(target_url);
 
     tauri::Builder::default()
         .setup(|app| {

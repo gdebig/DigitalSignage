@@ -246,7 +246,16 @@ Dokumen ini mencatat pembaruan teknis yang dilakukan pada setiap iterasi pengemb
 
 ---
 
-## Iterasi 28 — Panduan Komprehensif Instalasi Dependensi, Pengoperasian Multiplatform (npm), & Persyaratan Jaringan
+## Iterasi 29 — Integrasi Platform Native Kiosk Launcher pada Eksekusi `pnpm tauri dev`
+* **Implementasi Peluncur Kiosk Native Multiplatform (`src-tauri/src/main.rs`)**:
+  * Menambahkan fungsi `launch_platform_kiosk_browser(&url)` yang dieksekusi saat aplikasi Tauri berjalan.
+  * Fungsi ini mendeteksi sistem operasi dan secara otomatis memprioritaskan peramban bawaan yang memiliki akselerasi grafis hardware dan audio policy paling stabil:
+    * **Linux**: Menjalankan browser Chromium-based (`google-chrome`, `google-chrome-stable`, `chromium-browser`, `chromium`) dengan argumen `--kiosk --noerrdialogs --disable-infobars --no-first-run --autoplay-policy=no-user-gesture-required`, atau fallback ke `firefox --kiosk` dan `xdg-open`.
+    * **Windows**: Menjalankan `msedge.exe` (Edge Kiosk) atau `chrome.exe` dengan flag `--kiosk --autoplay-policy=no-user-gesture-required`.
+    * **macOS**: Menjalankan Google Chrome Kiosk atau fallback `open`.
+  * Seluruh proses peluncuran berjalan secara paralel (asinkronus) di latar belakang dengan jeda buffer 1,5 detik untuk memastikan Vite dev server siap melayani di port 5174.
+  * Hasil kompilasi `cargo check` berhasil 100% dan siap dioperasikan.
+
 * **Penyusunan Dokumentasi Terpadu di Tiga Tingkat Repositori**:
   * **Root [`README.md`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/README.md)**:
     * Menyajikan arsitektur sistem menyeluruh, panduan instalasi dependensi menggunakan `npm install` dan `pnpm install`.
