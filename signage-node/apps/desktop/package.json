@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tauri dev",
-    "build": "tauri build"
+    "dev": "node scripts/check-rust.cjs && tauri dev",
+    "build": "node scripts/check-rust.cjs && tauri build"
   },
   "dependencies": {
     "@signage/player-core": "workspace:*",

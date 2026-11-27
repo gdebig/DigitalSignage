@@ -113,10 +113,113 @@ Komputer display player dipasang di belakang layar TV/monitor display dan berope
 | `IndexedDB` (`SignageAssetsDB`) | Bawaan Browser | Penyimpanan persisten lokal untuk file video/gambar dalam format Blob di hard drive/flash storage node, menjamin pemutaran video 100% offline. |
 | `vite` | ^5.4.14 | Bundler & static web server untuk menyajikan antarmuka pemutar display. |
 | `typescript` | ^5.7.3 | Jaminan tipe dan validasi statis kode sumber. |
+| `Rust & Cargo` (Khusus Tauri Shell) | $\ge$ 1.75.0 | Compiler bahasa Rust yang dibutuhkan jika Anda menjalankan Desktop Shell (`pnpm tauri dev` atau `pnpm tauri build`). *(Tidak dibutuhkan jika menggunakan mode Web Player Kiosk)*. |
 
 ---
 
-## 5. Langkah-langkah Instalasi
+## 5. Solusi Error: `failed to run 'cargo metadata'... No such file or directory (os error 2)`
+
+### Mengapa Error Ini Muncul?
+Tauri adalah framework aplikasi desktop yang menggabungkan web frontend dengan **backend native berbasis bahasa pemrograman Rust**.
+Ketika Anda menjalankan perintah:
+```bash
+cd apps/desktop
+pnpm tauri dev
+```
+Tauri CLI (`@tauri-apps/cli`) mencoba mengeksekusi perintah sistem `cargo metadata` untuk membaca workspace dan mengompilasi kode Rust di folder `src-tauri`.
+Pada komputer yang baru di-install dari awal (*fresh install*), **Rust compiler (`cargo` dan `rustc`)** serta pustaka pengembangan C/GTK belum terpasang di sistem operasi. Kode `os error 2` (`ENOENT`) berarti file biner `cargo` **tidak ditemukan** di variabel lingkungan `PATH` komputer Anda.
+
+---
+
+### Solusi Cepat 1: Menjalankan Skrip Otomatis (Linux / macOS)
+Di dalam repositori `signage-node`, telah disediakan skrip otomatis untuk mendeteksi distro OS Anda, menginstal pustaka C/WebKit yang kurang, dan memasang Rust toolchain:
+```bash
+cd signage-node
+./install-tauri-prereqs.sh
+```
+Setelah instalasi selesai, muat biner Rust ke sesi terminal Anda:
+```bash
+source "$HOME/.cargo/env"
+```
+Sekarang Anda dapat menjalankan desktop shell tanpa error:
+```bash
+cd apps/desktop
+pnpm tauri dev
+```
+
+---
+
+### Solusi Cepat 2: Instalasi Manual Berdasarkan Platform OS
+
+#### A. Linux Ubuntu / Debian / Raspberry Pi OS (64-bit):
+```bash
+# 1. Pasang paket compiler C/C++ dan pustaka WebKit/GTK yang dibutuhkan Tauri
+sudo apt update && sudo apt install -y build-essential curl wget file libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+
+# 2. Pasang Rust & Cargo via rustup
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+
+# 3. Muat Cargo ke terminal aktif (WAJIB agar tidak muncul error cargo metadata!)
+source "$HOME/.cargo/env"
+
+# 4. Verifikasi
+cargo --version
+```
+
+#### B. Linux Fedora / Red Hat / CentOS / Rocky:
+```bash
+# 1. Pasang compiler C dan pustaka pengembangan
+sudo dnf groupinstall -y "C Development Tools and Libraries"
+sudo dnf install -y curl wget webkit2gtk4.1-devel gtk3-devel libayatana-appindicator-devel librsvg2-devel openssl-devel
+
+# 2. Pasang Rust
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+```
+
+#### C. Microsoft Windows (Windows 10 / 11 / Server):
+1. **Pasang Visual Studio C++ Build Tools**:
+   * Unduh dari [visualstudio.microsoft.com/visual-cpp-build-tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
+   * Saat installer terbuka, centang paket **"Desktop development with C++"** lalu klik Install.
+2. **Pasang Rust & Cargo**:
+   * Unduh file installer resmi: [https://win.rustup.rs](https://win.rustup.rs).
+   * Jalankan `rustup-init.exe` dan pilih opsi **1 (Proceed with installation - default)**.
+3. **Restart Terminal**:
+   * Tutup jendela PowerShell atau Command Prompt Anda, lalu buka jendela baru agar variabel `PATH` diperbarui.
+   * Ketik `cargo --version` untuk memastikan Cargo terdeteksi.
+
+#### D. Apple macOS:
+```bash
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+```
+
+---
+
+### Solusi Cepat 3: Mode "Zero-Rust" (Sangat Disarankan untuk Display Node Produksi)
+Jika komputer layar display Anda memiliki spesifikasi RAM terbatas (misal 2 GB) atau Anda tidak ingin membebani komputer dengan memasang compiler Rust seberat ~1 GB, Anda **TIDAK PERLU menggunakan `pnpm tauri dev`**!
+
+Aplikasi `signage-node` dirancang fleksibel dengan mode **Kiosk Native Browser**:
+1. Jalankan web player:
+   ```bash
+   cd signage-node
+   npm start
+   ```
+2. Buka browser bawaan sistem (Chrome/Chromium/Edge) dalam mode Fullscreen Kiosk:
+   * **Linux**:
+     ```bash
+     google-chrome --kiosk --noerrdialogs --disable-infobars --no-first-run --autoplay-policy=no-user-gesture-required http://localhost:5174/
+     ```
+   * **Windows**:
+     ```cmd
+     msedge.exe --kiosk --noerrdialogs --disable-infobars --autoplay-policy=no-user-gesture-required http://localhost:5174/
+     ```
+*Mode ini memberikan performa video decoding hardware 60 FPS yang sama persis, tanpa memerlukan dependensi compiler Rust sama sekali.*
+
+---
+
+## 6. Langkah-langkah Instalasi Lengkap (Fresh Machine)
 
 ### Langkah 1: Kloning Repositori dari GitHub
 Buka terminal pada komputer node dan jalankan:
@@ -168,7 +271,7 @@ pnpm build
 
 ---
 
-## 6. Langkah-langkah Konfigurasi Koneksi Jaringan LAN & Pairing
+## 7. Langkah-langkah Konfigurasi Koneksi Jaringan LAN & Pairing
 
 Ikuti panduan berikut agar `signage-node` dapat terhubung ke `signage-server` melalui jaringan LAN secara otomatis:
 
@@ -320,7 +423,7 @@ X-GNOME-Autostart-enabled=true
 
 ---
 
-## 7. Cara Menghentikan Node (Stop Service)
+## 8. Cara Menghentikan Node (Stop Service)
 
 * **Menutup Jendela Kiosk**: Hubungkan keyboard fisik dan tekan `Alt + F4` (Linux/Windows) atau `Cmd + Q` (macOS).
 * **Menghentikan Service Player di Terminal**: Tekan `Ctrl + C`.

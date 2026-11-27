@@ -138,6 +138,14 @@ Lakukan langkah ini di komputer atau mini PC yang terhubung ke monitor TV displa
    > [!TIP]
    > Parameter `--autoplay-policy=no-user-gesture-required` menjamin video langsung diputar beserta **suara/audio aktif** sejak detik pertama tanpa perlu klik manual pada monitor.
 
+   > [!NOTE]
+   > **Jika ingin menjalankan versi Desktop Shell Tauri (`pnpm tauri dev`):**
+   > Pastikan compiler Rust & Cargo telah terpasang. Jika pada mesin baru muncul error `failed to run 'cargo metadata' (os error 2)`, jalankan skrip otomatis:
+   > ```bash
+   > cd signage-node && ./install-tauri-prereqs.sh && source "$HOME/.cargo/env"
+   > ```
+   > Atau cukup gunakan perintah `npm start` di atas yang **bebas dependensi Rust** (*Zero-Rust mode*) untuk display node produksi.
+
 ---
 
 ### LANGKAH 4: Memasangkan Layar (Pairing Display)
