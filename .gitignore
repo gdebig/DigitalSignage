@@ -1,14 +1,23 @@
 # Dependencies & package manager internals
 node_modules/
+**/node_modules/
 .pnpm-store/
+**/.pnpm-store/
 .pnpm-task-run-state-v1/
+**/.pnpm-task-run-state-v1/
 .pnpm-workspace-state-v1.json
+**/.pnpm-workspace-state-v1.json
 .vite/
+**/.vite/
 *.tsbuildinfo
 
 # Production build outputs
 dist/
+**/dist/
 build/
+**/build/
+gen/
+**/gen/
 *.local
 
 # Rust & Tauri build outputs (CRITICAL: large binary artifacts > 100MB)
@@ -42,3 +51,4 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
