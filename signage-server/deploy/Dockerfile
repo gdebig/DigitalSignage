@@ -3,14 +3,16 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 RUN npm install -g pnpm
 
-COPY pnpm-workspace.yaml package.json tsconfig.base.json .npmrc ./
+COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json .npmrc ./
 COPY packages ./packages
 COPY apps/server ./apps/server
+COPY apps/cms ./apps/cms
 
-RUN pnpm approve-builds --all && pnpm install --frozen-lockfile=false
+RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @signage/protocol build
 RUN pnpm --filter @signage/engine build
 RUN pnpm --filter @signage/server build
+RUN pnpm --filter @signage/cms build
 
 FROM node:22-alpine AS runner
 
@@ -25,8 +27,11 @@ COPY --from=builder /app/packages/engine/dist ./packages/engine/dist
 COPY --from=builder /app/packages/engine/package.json ./packages/engine/package.json
 COPY --from=builder /app/apps/server/dist ./apps/server/dist
 COPY --from=builder /app/apps/server/package.json ./apps/server/package.json
+COPY --from=builder /app/apps/cms/dist ./apps/cms/dist
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/apps/server/node_modules ./apps/server/node_modules
+
+RUN mkdir -p /app/data/media
 
 WORKDIR /app/apps/server
 EXPOSE 3000

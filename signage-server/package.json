@@ -2,7 +2,12 @@
   "name": "signage-server-monorepo",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
   "scripts": {
+    "setup": "cp -n .env.example .env 2>/dev/null || true",
     "start": "node apps/server/dist/index.js",
     "stop": "pkill -f 'node apps/server/dist/index.js' 2>/dev/null || true",
     "start:prod": "docker compose -f deploy/compose.yaml up -d",
@@ -20,8 +25,5 @@
     "@types/node": "^22.13.4",
     "typescript": "^5.7.3",
     "vitest": "^2.1.8"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": ["esbuild"]
   }
 }

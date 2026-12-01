@@ -4,7 +4,11 @@ Repositori ini memuat sistem digital signage lengkap yang terdiri dari dua kompo
 1. [`signage-server`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-server/README.md) &mdash; Backend REST & Realtime WebSocket Fastify + Admin Web CMS (React).
 2. [`signage-node`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-node/README.md) &mdash; Klien pemutar layar (*display player*) otonom berbasis *offline-first* yang berjalan pada peramban Kiosk, desktop, maupun Android.
 
-Keduanya berkomunikasi melalui kontrak protokol kriptografis yang identik ([`PROTOCOL_CONTRACT.md`](file:///home/gdedharma/Documents/WebApp/DigitalSignage/signage-server/docs/PROTOCOL_CONTRACT.md)).
+Keduanya berkomunikasi melalui kontrak protokol kriptografis yang identik ([`PROTOCOL_CONTRACT.md`](signage-server/docs/PROTOCOL_CONTRACT.md)).
+
+> [!TIP]
+> **Dokumentasi Arsitektur & Spesifikasi Lengkap (SDD)**:
+> Baca [Specification Design Document (SDD)](docs/SPECIFICATION_DESIGN_DOCUMENT.md) untuk rincian arsitektur menyeluruh, skema data, spesifikasi REST/WebSocket API, state machine node, daftar lengkap dependensi (BOM), dan blueprint *fresh installation* untuk `signage-server` dan `signage-node`.
 
 ---
 

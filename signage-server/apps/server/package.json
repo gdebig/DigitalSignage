@@ -5,9 +5,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "dev": "node --loader ts-node/esm src/index.ts",
+    "dev": "tsc -b --force && node dist/index.js",
     "build": "tsc -b --force",
     "start": "node dist/index.js",
+    "worker": "node dist/worker.js",
     "test": "vitest run"
   },
   "dependencies": {

@@ -2,9 +2,15 @@
   "name": "signage-node-monorepo",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
   "scripts": {
     "start": "pnpm --filter @signage/web dev",
+    "start:prod": "pnpm --filter @signage/web preview --host --port 5174",
     "stop": "pkill -f 'vite --port 5174' 2>/dev/null || pkill -f 'apps/web' 2>/dev/null || true",
+    "build:sim": "pnpm --filter @signage/protocol build && pnpm --filter @signage/server-sim build",
     "start:sim": "node tools/server-sim/dist/index.js",
     "stop:sim": "pkill -f 'server-sim/dist/index.js' 2>/dev/null || true",
     "start:desktop": "pnpm --filter @signage/desktop dev",

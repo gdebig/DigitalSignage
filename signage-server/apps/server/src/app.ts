@@ -31,10 +31,11 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   // Services
+  const isTestEnv = config.NODE_ENV === 'test' || process.env.VITEST === 'true';
   const db = new Database(config.STORAGE_DIR);
   const authService = new AuthService(db);
   const captchaService = new CaptchaService();
-  const keyService = new KeyService();
+  const keyService = new KeyService(isTestEnv ? undefined : config.STORAGE_DIR);
   const pairingService = new PairingService(db, keyService);
   const manifestService = new ManifestService(db, keyService);
   const realtimeService = new RealtimeService(db, keyService, manifestService);

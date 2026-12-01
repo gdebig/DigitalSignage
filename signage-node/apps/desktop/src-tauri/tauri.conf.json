@@ -4,8 +4,8 @@
   "version": "1.0.0",
   "identifier": "org.signage.node",
   "build": {
-    "beforeDevCommand": "pnpm --filter @signage/web dev",
-    "beforeBuildCommand": "pnpm --filter @signage/web build",
+    "beforeDevCommand": "pnpm --filter @signage/protocol build && pnpm --filter @signage/engine build && pnpm --filter @signage/player-core build && pnpm --filter @signage/web dev",
+    "beforeBuildCommand": "pnpm --filter @signage/protocol build && pnpm --filter @signage/engine build && pnpm --filter @signage/player-core build && pnpm --filter @signage/web build",
     "frontendDist": "../../web/dist",
     "devUrl": "http://localhost:5174"
   },

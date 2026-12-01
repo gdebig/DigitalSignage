@@ -2,6 +2,8 @@
 
 Dokumen ini merangkum tujuan, struktur berkas, persyaratan sistem/hardware/jaringan, daftar pustaka dependensi, langkah-langkah instalasi, dan panduan lengkap konfigurasi jaringan LAN untuk menghubungkan `signage-node` ke `signage-server`.
 
+> **Acuan Spesifikasi Teknis Lengkap**: Lihat [Specification Design Document (SDD)](../docs/SPECIFICATION_DESIGN_DOCUMENT.md) untuk detail arsitektur Hexagonal Player Core, antarmuka adapter, state machine node, protokol komunikasi, dan Bill of Materials dependensi *fresh installation*.
+
 ---
 
 ## 1. Tujuan Aplikasi

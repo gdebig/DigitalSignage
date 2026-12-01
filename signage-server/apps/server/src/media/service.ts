@@ -24,9 +24,10 @@ export class MediaService {
     try {
       const files = readdirSync(this.mediaDir);
       for (const file of files) {
+        if (file.startsWith('.')) continue;
         const fullPath = join(this.mediaDir, file);
         const stat = statSync(fullPath);
-        if (!stat.isFile()) continue;
+        if (!stat.isFile() || stat.size === 0) continue;
 
         const sha256 = file.includes('.') ? file.split('.')[0] : file;
         // Check if already in db

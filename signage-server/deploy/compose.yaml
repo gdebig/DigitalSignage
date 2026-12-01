@@ -99,3 +99,4 @@ volumes:
   db_data:
   storage_data:
   storage_media:
+  storage_media:

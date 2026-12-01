@@ -1,4 +1,6 @@
 import { generateKeyPairSync, createPublicKey } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   signManifestObject,
   signCommandObject,
@@ -6,13 +8,38 @@ import {
   type SigningKeyInfo
 } from '@signage/protocol';
 
+interface PersistedSigningKey {
+  kid: string;
+  privateKeyPem: string;
+  publicKeyPem: string;
+  jwk: any;
+  createdAt: number;
+}
+
 export class KeyService {
-  private kid: string;
-  private privateKeyPem: string;
-  private publicKeyPem: string;
+  private kid!: string;
+  private privateKeyPem!: string;
+  private publicKeyPem!: string;
   private jwk: any;
 
-  constructor() {
+  constructor(storageDir?: string) {
+    const keyFile = storageDir ? join(storageDir, 'signing-key.json') : null;
+
+    if (keyFile && existsSync(keyFile)) {
+      try {
+        const parsed: PersistedSigningKey = JSON.parse(readFileSync(keyFile, 'utf-8'));
+        if (parsed.kid && parsed.privateKeyPem && parsed.publicKeyPem && parsed.jwk) {
+          this.kid = parsed.kid;
+          this.privateKeyPem = parsed.privateKeyPem;
+          this.publicKeyPem = parsed.publicKeyPem;
+          this.jwk = parsed.jwk;
+          return;
+        }
+      } catch (err) {
+        console.warn('[KeyService] Failed to load signing-key.json, generating new keypair:', err);
+      }
+    }
+
     this.kid = `srv-key-${Date.now()}`;
     const keys = generateKeyPairSync('ec', {
       namedCurve: 'P-256',
@@ -25,6 +52,24 @@ export class KeyService {
     // Build JWK representation
     const keyObj = createPublicKey(keys.publicKey);
     this.jwk = keyObj.export({ format: 'jwk' });
+
+    if (storageDir && keyFile) {
+      try {
+        if (!existsSync(storageDir)) {
+          mkdirSync(storageDir, { recursive: true });
+        }
+        const payload: PersistedSigningKey = {
+          kid: this.kid,
+          privateKeyPem: this.privateKeyPem,
+          publicKeyPem: this.publicKeyPem,
+          jwk: this.jwk,
+          createdAt: Date.now()
+        };
+        writeFileSync(keyFile, JSON.stringify(payload, null, 2), { encoding: 'utf-8', mode: 0o600 });
+      } catch (err) {
+        console.warn('[KeyService] Failed to persist signing-key.json:', err);
+      }
+    }
   }
 
   getKeyInfo(): SigningKeyInfo {

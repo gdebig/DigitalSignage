@@ -2,9 +2,45 @@ import { z } from 'zod';
 import * as constants from '@signage/protocol';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Zero-dependency .env file loader for fresh bare-metal / PM2 deployments.
+ * Loads KEY=VALUE pairs into process.env only when not already explicitly defined.
+ */
+export function loadDotEnv(): void {
+  const candidates = [
+    resolve(process.cwd(), '.env'),
+    resolve(currentDir, '../../../../.env'),
+    resolve(currentDir, '../../../../deploy/.env')
+  ];
+
+  for (const envPath of candidates) {
+    if (!existsSync(envPath)) continue;
+    try {
+      const content = readFileSync(envPath, 'utf-8');
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eqIdx = line.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const key = line.slice(0, eqIdx).trim();
+        let val = line.slice(eqIdx + 1).trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.slice(1, -1);
+        }
+        if (key && process.env[key] === undefined && val !== '') {
+          process.env[key] = val;
+        }
+      }
+      break;
+    } catch {
+      // Ignore unreadable .env file and proceed with environment defaults
+    }
+  }
+}
 
 function resolveDefaultStorageDir(): string {
   if (process.env.STORAGE_DIR) {
@@ -37,8 +73,11 @@ const envSchema = z.object({
 
 export type Config = z.infer<typeof envSchema>;
 
-export function loadConfig(env = process.env): Config {
-  return envSchema.parse(env);
+export function loadConfig(env?: NodeJS.ProcessEnv): Config {
+  if (!env) {
+    loadDotEnv();
+  }
+  return envSchema.parse(env ?? process.env);
 }
 
 export { constants };

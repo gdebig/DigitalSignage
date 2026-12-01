@@ -38,6 +38,16 @@ src-tauri/target/
 *.pem
 *.key
 
+# Runtime data, local DB & uploaded media assets (auto-created on fresh startup)
+data/db.json
+data/signing-key.json
+data/media/*
+signage-server/data/db.json
+signage-server/data/signing-key.json
+signage-server/data/media/*
+!signage-server/data/.gitkeep
+!signage-server/data/media/.gitkeep
+
 # Logs
 npm-debug.log*
 yarn-debug.log*
