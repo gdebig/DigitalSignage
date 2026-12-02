@@ -34,6 +34,7 @@ import {
   safeJoinExistingFile,
   PathTraversalError
 } from './security/safe-join.js';
+import { UploadValidationError, DEFAULT_MAX_VIDEO_BYTES } from './security/upload.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
 export function buildApp(config: Config): FastifyInstance {
@@ -81,7 +82,7 @@ export function buildApp(config: Config): FastifyInstance {
 
   app.register(fastifyMultipart, {
     limits: {
-      fileSize: 1024 * 1024 * 1024 // 1 GB max
+      fileSize: DEFAULT_MAX_VIDEO_BYTES // 2 GiB max untuk video; gambar dibatasi 50 MiB saat streaming (SV-10)
     }
   });
 
@@ -1253,16 +1254,27 @@ export function buildApp(config: Config): FastifyInstance {
     const user = getAuthUser(req)!;
     const data = await req.file();
     if (!data) {
-      reply.status(400).send({ error: 'No file uploaded' });
+      reply.status(400).send({ error: 'No file uploaded', code: 'no_file' });
       return;
     }
-    const buffer = await data.toBuffer();
-    const media = mediaService.saveUploadedBuffer(data.filename, buffer, data.mimetype, user.id);
+    try {
+      const media = await mediaService.saveUploadedStream(data.filename, data.file, user.id);
 
-    // Refresh all screen manifests to immediately include new media
-    refreshScreenManifests();
+      // Refresh all screen manifests to immediately include new media
+      refreshScreenManifests();
 
-    return media;
+      return media;
+    } catch (err) {
+      if (err instanceof UploadValidationError) {
+        reply.status(err.statusCode).send({ error: err.message, code: err.code });
+        return;
+      }
+      if (err instanceof PathTraversalError) {
+        reply.status(403).send({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
   });
 
   app.delete('/api/v1/media/:id', async (req, reply) => {

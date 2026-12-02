@@ -661,3 +661,218 @@ describe('SEC-T02: Path Traversal Protection & safeJoin (SF-02 / SV-12)', () => 
     expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
 });
+
+/**
+ * SEC-T03 — Unggahan Aman (SF-03, SF-11, SV-10, SV-11)
+ * Referensi: docs/SECURITY.md §3.4 & §5, docs/IMPLEMENTATION_PLAN.md SK0-3.
+ */
+describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitization, EICAR) (SF-03 / SV-10)', () => {
+  let app: FastifyInstance;
+  let tempDir: string;
+  let adminCookie: string;
+
+  // Minimal valid magic-byte payloads
+  const VALID_PNG = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01
+  ]);
+  const VALID_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const VALID_MP4 = Buffer.from([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, // size + 'ftyp'
+    0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, // 'isom'
+    0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32
+  ]);
+  const VALID_WEBP = Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00\x00\x00\x00\x00', 'binary');
+  const VALID_GIF = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'binary');
+  const EICAR_STRING = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+
+  function buildMultipart(filename: string, contentType: string, content: Buffer) {
+    const boundary = '----SignageSecT03Boundary7MA4YWxkTrZu0gW';
+    const header = Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
+        `Content-Type: ${contentType}\r\n\r\n`,
+      'utf-8'
+    );
+    const footer = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf-8');
+    return {
+      payload: Buffer.concat([header, content, footer]),
+      contentType: `multipart/form-data; boundary=${boundary}`
+    };
+  }
+
+  beforeAll(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'signage-sec-t03-'));
+    const config = loadConfig({
+      PORT: '0',
+      NODE_ENV: 'test',
+      STORAGE_DIR: tempDir,
+      COOKIE_SECRET: 'sec-t03-test-secret-at-least-32-chars-long'
+    });
+    app = buildApp(config);
+    await app.ready();
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'admin', password: 'Admin123456!' }
+    });
+    adminCookie = `session_id=${loginRes.cookies.find((c: any) => c.name === 'session_id')!.value}`;
+  });
+
+  afterAll(async () => {
+    (app as any).realtimeService.close();
+    await app.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('rejects HTML, SVG, JS, and spoofed-MIME uploads with 415 and writes zero files', async () => {
+    const badUploads = [
+      { name: 'x.html', mime: 'text/html', buf: Buffer.from('<html><script>alert(1)</script></html>') },
+      { name: 'x.svg', mime: 'image/svg+xml', buf: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>') },
+      { name: 'spoof.png', mime: 'image/png', buf: Buffer.from('<svg onload="alert(1)"></svg>') },
+      { name: 'spoof.mp4', mime: 'video/mp4', buf: Buffer.from('<!DOCTYPE html><body>xss</body>') },
+      { name: 'payload.js', mime: 'image/jpeg', buf: Buffer.from('console.log("pwned");') }
+    ];
+
+    const mediaDir = join(tempDir, 'media');
+    for (const item of badUploads) {
+      const mp = buildMultipart(item.name, item.mime, item.buf);
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/media/upload',
+        headers: {
+          cookie: adminCookie,
+          'content-type': mp.contentType
+        },
+        payload: mp.payload
+      });
+      expect(res.statusCode).toBe(415);
+    }
+
+    const remainingFiles = readdirSync(mediaDir).filter((f) => !f.startsWith('.'));
+    expect(remainingFiles).toHaveLength(0);
+  });
+
+  it('prevents traversal filename x.a/../../b from escaping media/ and derives extension strictly from magic bytes', async () => {
+    // 1. Valid PNG bytes disguised with traversal filename & fake .exe/.. extension
+    const mpValid = buildMultipart('x.a/../../b', 'application/octet-stream', VALID_PNG);
+    const resValid = await app.inject({
+      method: 'POST',
+      url: '/api/v1/media/upload',
+      headers: {
+        cookie: adminCookie,
+        'content-type': mpValid.contentType
+      },
+      payload: mpValid.payload
+    });
+
+    expect(resValid.statusCode).toBe(200);
+    const media = resValid.json();
+    expect(media.mime).toBe('image/png');
+    expect(media.type).toBe('image');
+    expect(media.path).toMatch(/\.png$/);
+    expect(media.path.startsWith(resolve(tempDir, 'media'))).toBe(true);
+    // Original name metadata MUST be sanitized (no .. or /)
+    expect(media.name).not.toContain('..');
+    expect(media.name).not.toContain('/');
+    expect(media.name.length).toBeLessThanOrEqual(120);
+
+    // Confirm NOTHING was written outside media/ (e.g. tempDir/b or parent/b)
+    const rootEntries = readdirSync(tempDir);
+    expect(rootEntries).not.toContain('b');
+
+    // 2. Valid MP4 bytes with malicious .exe extension -> stored as .mp4
+    const mpVideo = buildMultipart('promo.exe', 'application/x-msdownload', VALID_MP4);
+    const resVideo = await app.inject({
+      method: 'POST',
+      url: '/api/v1/media/upload',
+      headers: {
+        cookie: adminCookie,
+        'content-type': mpVideo.contentType
+      },
+      payload: mpVideo.payload
+    });
+    expect(resVideo.statusCode).toBe(200);
+    const vid = resVideo.json();
+    expect(vid.mime).toBe('video/mp4');
+    expect(vid.type).toBe('video');
+    expect(vid.path).toMatch(/\.mp4$/);
+  });
+
+  it('rejects EICAR antivirus test files (both standalone and PNG+EICAR polyglot) without persisting to media/', async () => {
+    const mediaDir = join(tempDir, 'media');
+    const beforeFiles = new Set(readdirSync(mediaDir).filter((f) => !f.startsWith('.')));
+
+    // 1. Standalone EICAR
+    const mpEicar = buildMultipart('eicar.com', 'application/octet-stream', Buffer.from(EICAR_STRING));
+    const resEicar = await app.inject({
+      method: 'POST',
+      url: '/api/v1/media/upload',
+      headers: { cookie: adminCookie, 'content-type': mpEicar.contentType },
+      payload: mpEicar.payload
+    });
+    expect([415, 422]).toContain(resEicar.statusCode);
+
+    // 2. Polyglot: valid PNG header followed by EICAR signature
+    const polyglot = Buffer.concat([VALID_PNG, Buffer.from(EICAR_STRING)]);
+    const mpPoly = buildMultipart('innocent.png', 'image/png', polyglot);
+    const resPoly = await app.inject({
+      method: 'POST',
+      url: '/api/v1/media/upload',
+      headers: { cookie: adminCookie, 'content-type': mpPoly.contentType },
+      payload: mpPoly.payload
+    });
+    expect(resPoly.statusCode).toBe(422);
+
+    const afterFiles = readdirSync(mediaDir).filter((f) => !f.startsWith('.'));
+    expect(afterFiles.length).toBe(beforeFiles.size);
+  });
+
+  it('accepts valid JPEG, WebP, and GIF and truncates/sanitizes long original filenames to <= 120 chars', async () => {
+    const longName = `${'A'.repeat(200)}<script>.jpg`;
+    const cases = [
+      { name: longName, buf: VALID_JPEG, expectedMime: 'image/jpeg', expectedExt: '.jpg' },
+      { name: 'banner.webp', buf: VALID_WEBP, expectedMime: 'image/webp', expectedExt: '.webp' },
+      { name: 'anim.gif', buf: VALID_GIF, expectedMime: 'image/gif', expectedExt: '.gif' }
+    ];
+
+    for (const c of cases) {
+      const mp = buildMultipart(c.name, 'application/octet-stream', c.buf);
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/media/upload',
+        headers: { cookie: adminCookie, 'content-type': mp.contentType },
+        payload: mp.payload
+      });
+      expect(res.statusCode).toBe(200);
+      const json = res.json();
+      expect(json.mime).toBe(c.expectedMime);
+      expect(json.path.endsWith(c.expectedExt)).toBe(true);
+      expect(json.name.length).toBeLessThanOrEqual(120);
+      expect(json.name).not.toContain('<');
+      expect(json.name).not.toContain('>');
+    }
+  });
+
+  it('enforces per-type upload size limits and cleans up temporary .part files on rejection', async () => {
+    const { Readable } = await import('node:stream');
+    const mediaService = (app as any).mediaService;
+    // Simulate a PNG stream exceeding a small test image limit (100 bytes)
+    const oversizedPng = Buffer.concat([VALID_PNG, Buffer.alloc(200, 0x01)]);
+    const stream = Readable.from([oversizedPng]);
+
+    await expect(
+      mediaService.saveUploadedStream('big.png', stream, 'usr-admin-01', { maxImageBytes: 100 })
+    ).rejects.toMatchObject({ statusCode: 413 });
+
+    const partsDir = join(tempDir, 'media', '.parts');
+    if (readdirSync(tempDir).includes('media')) {
+      const mediaChildren = readdirSync(join(tempDir, 'media'));
+      if (mediaChildren.includes('.parts')) {
+        expect(readdirSync(partsDir)).toHaveLength(0);
+      }
+    }
+  });
+});
