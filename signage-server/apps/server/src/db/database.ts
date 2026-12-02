@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { safeJoin } from '../security/safe-join.js';
+import { ensureSecureDir, hashDeviceToken, writeSecureFile } from '../security/secrets.js';
 import type {
   User,
   Session,
@@ -39,9 +40,8 @@ export class Database {
     this.initDefaults();
     if (storageDir) {
       try {
-        if (!existsSync(storageDir)) {
-          mkdirSync(storageDir, { recursive: true });
-        }
+        // SV-15 / SEC-T11: direktori data wajib 0700
+        ensureSecureDir(storageDir);
         this.dbFilePath = safeJoin(storageDir, 'db.json');
         this.loadFromDisk();
       } catch (err) {
@@ -52,6 +52,7 @@ export class Database {
 
   private loadFromDisk() {
     if (!this.dbFilePath || !existsSync(this.dbFilePath)) return;
+    let migratedPlaintextTokens = false;
     try {
       const content = readFileSync(this.dbFilePath, 'utf-8');
       const data = JSON.parse(content);
@@ -59,10 +60,33 @@ export class Database {
       if (Array.isArray(data.screens)) for (const s of data.screens) this.screens.set(s.id, s);
       if (Array.isArray(data.groups)) for (const g of data.groups) this.groups.set(g.id, g);
       if (Array.isArray(data.playlists)) for (const p of data.playlists) this.playlists.set(p.id, p);
-      if (Array.isArray(data.devices)) for (const d of data.devices) this.devices.set(d.id, d);
-      if (Array.isArray(data.pairings)) for (const p of data.pairings) this.pairings.set(p.id, p);
+      if (Array.isArray(data.devices)) {
+        for (const d of data.devices) {
+          // SV-15 / SC-15: migrasikan token perangkat plaintext lama menjadi token_hash dan hapus raw_token
+          if (d.raw_token) {
+            if (!d.token_hash) {
+              d.token_hash = hashDeviceToken(String(d.raw_token));
+            }
+            delete d.raw_token;
+            migratedPlaintextTokens = true;
+          }
+          this.devices.set(d.id, d);
+        }
+      }
+      if (Array.isArray(data.pairings)) {
+        for (const p of data.pairings) {
+          if (p.device_token) {
+            delete p.device_token;
+            migratedPlaintextTokens = true;
+          }
+          this.pairings.set(p.id, p);
+        }
+      }
       if (Array.isArray(data.media)) for (const m of data.media) this.media.set(m.id, m);
       if (Array.isArray(data.auditLogs)) this.auditLogs = data.auditLogs;
+      if (migratedPlaintextTokens) {
+        this.persist();
+      }
     } catch (err) {
       console.warn('Failed to load db.json from disk:', err);
     }
@@ -71,17 +95,27 @@ export class Database {
   private persist() {
     if (!this.dbFilePath) return;
     try {
+      // SV-15 / SEC-T11: pastikan tidak pernah menulis raw_token atau pairing.device_token plaintext ke disk
+      const sanitizedDevices = Array.from(this.devices.values()).map((d) => {
+        const { raw_token: _ignored, ...rest } = d;
+        return rest;
+      });
+      const sanitizedPairings = Array.from(this.pairings.values()).map((p) => {
+        const { device_token: _ignored, ...rest } = p;
+        return rest;
+      });
       const data = {
         users: Array.from(this.users.values()),
         screens: Array.from(this.screens.values()),
         groups: Array.from(this.groups.values()),
         playlists: Array.from(this.playlists.values()),
-        devices: Array.from(this.devices.values()),
-        pairings: Array.from(this.pairings.values()),
+        devices: sanitizedDevices,
+        pairings: sanitizedPairings,
         media: Array.from(this.media.values()),
         auditLogs: this.auditLogs.slice(-200)
       };
-      writeFileSync(this.dbFilePath, JSON.stringify(data, null, 2), 'utf-8');
+      // SV-15 / SEC-T11: tulis db.json dengan izin ketat 0600
+      writeSecureFile(this.dbFilePath, JSON.stringify(data, null, 2));
     } catch (err) {
       console.warn('Failed to persist db.json:', err);
     }

@@ -2,9 +2,11 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, symlinkSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, symlinkSync, readdirSync, readFileSync, statSync, chmodSync } from 'node:fs';
+import { generateKeyPairSync, createPublicKey } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { formatRestStringToSign, signP1363 } from '@signage/protocol';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config/index.js';
 
@@ -1336,6 +1338,278 @@ describe('SEC-T04..T08: Register Removal, CORS Off, trustProxy, CSRF & __Host-se
         (allowApp as any).realtimeService.close();
         await allowApp.close();
         rmSync(dirAllow, { recursive: true, force: true });
+      }
+    });
+  });
+});
+
+/**
+ * SEC-T10 & SEC-T11 — Rahasia Produksi, *_FILE, Izin Berkas data/ 0700/0600, dan Token Hash (SF-08 / SV-14 / SV-15)
+ * Referensi: docs/SECURITY.md §3.5 & §5, docs/IMPLEMENTATION_PLAN.md SK0-5.
+ */
+describe('SEC-T10 & SEC-T11: Production Secrets Guard, *_FILE Loader, 0700/0600 Permissions & Hashed Device Tokens (SF-08 / SV-14 / SV-15)', () => {
+  const VALID_PROD_COOKIE_SECRET = '9f4a8c2d7e1b6039a5f2d8c4e7b1093a6f2e8c4d1b7a9035c2e6f8a1d4b7c092';
+  const VALID_PROD_ADMIN_PASS = 'Str0ng!Signage#ProdPass2026';
+  const VALID_PROD_CA_FP = 'a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff';
+
+  describe('SEC-T10: Production Refuses to Start with Default/Weak Secrets & Supports *_FILE (SV-14)', () => {
+    it('refuses production boot when default secrets, short cookie secret, weak admin password, or placeholder CA fingerprint are used', () => {
+      const tempDir = mkdtempSync(join(tmpdir(), 'signage-sec-t10-'));
+      try {
+        // 1. All defaults in production -> MUST throw
+        expect(() =>
+          loadConfig({
+            NODE_ENV: 'production',
+            STORAGE_DIR: tempDir
+          })
+        ).toThrow();
+
+        // 2. Default COOKIE_SECRET -> MUST throw
+        expect(() =>
+          loadConfig({
+            NODE_ENV: 'production',
+            STORAGE_DIR: tempDir,
+            COOKIE_SECRET: 'digital-signage-super-secure-cookie-secret-32-chars-min',
+            ADMIN_INITIAL_PASSWORD: VALID_PROD_ADMIN_PASS,
+            ROOT_CA_FINGERPRINT: VALID_PROD_CA_FP
+          })
+        ).toThrow(/COOKIE_SECRET/);
+
+        // 3. Short COOKIE_SECRET (< 32 bytes) -> MUST throw
+        expect(() =>
+          loadConfig({
+            NODE_ENV: 'production',
+            STORAGE_DIR: tempDir,
+            COOKIE_SECRET: 'short-secret-123',
+            ADMIN_INITIAL_PASSWORD: VALID_PROD_ADMIN_PASS,
+            ROOT_CA_FINGERPRINT: VALID_PROD_CA_FP
+          })
+        ).toThrow(/COOKIE_SECRET/);
+
+        // 4. Default ADMIN_INITIAL_PASSWORD (Admin123456!) -> MUST throw
+        expect(() =>
+          loadConfig({
+            NODE_ENV: 'production',
+            STORAGE_DIR: tempDir,
+            COOKIE_SECRET: VALID_PROD_COOKIE_SECRET,
+            ADMIN_INITIAL_PASSWORD: 'Admin123456!',
+            ROOT_CA_FINGERPRINT: VALID_PROD_CA_FP
+          })
+        ).toThrow(/ADMIN_INITIAL_PASSWORD/);
+
+        // 5. Short ADMIN_INITIAL_PASSWORD (< 12 chars) -> MUST throw
+        expect(() =>
+          loadConfig({
+            NODE_ENV: 'production',
+            STORAGE_DIR: tempDir,
+            COOKIE_SECRET: VALID_PROD_COOKIE_SECRET,
+            ADMIN_INITIAL_PASSWORD: 'Short123!',
+            ROOT_CA_FINGERPRINT: VALID_PROD_CA_FP
+          })
+        ).toThrow(/ADMIN_INITIAL_PASSWORD/);
+
+        // 6. Placeholder ROOT_CA_FINGERPRINT (SHA-256 of empty string) -> MUST throw
+        expect(() =>
+          loadConfig({
+            NODE_ENV: 'production',
+            STORAGE_DIR: tempDir,
+            COOKIE_SECRET: VALID_PROD_COOKIE_SECRET,
+            ADMIN_INITIAL_PASSWORD: VALID_PROD_ADMIN_PASS,
+            ROOT_CA_FINGERPRINT: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+          })
+        ).toThrow(/ROOT_CA_FINGERPRINT/);
+
+        // 7. Valid strong secrets in production -> MUST succeed
+        const validProdCfg = loadConfig({
+          NODE_ENV: 'production',
+          STORAGE_DIR: tempDir,
+          COOKIE_SECRET: VALID_PROD_COOKIE_SECRET,
+          ADMIN_INITIAL_PASSWORD: VALID_PROD_ADMIN_PASS,
+          ROOT_CA_FINGERPRINT: VALID_PROD_CA_FP
+        });
+        expect(validProdCfg.NODE_ENV).toBe('production');
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('loads secrets from *_FILE paths (Docker/systemd secrets) and rejects unreadable *_FILE', () => {
+      const secretDir = mkdtempSync(join(tmpdir(), 'signage-sec-t10-files-'));
+      try {
+        const cookieFile = join(secretDir, 'cookie_secret');
+        const adminPassFile = join(secretDir, 'admin_password');
+        const caFpFile = join(secretDir, 'ca_fingerprint');
+
+        writeFileSync(cookieFile, `${VALID_PROD_COOKIE_SECRET}\n`, { mode: 0o400 });
+        writeFileSync(adminPassFile, `${VALID_PROD_ADMIN_PASS}\n`, { mode: 0o400 });
+        writeFileSync(caFpFile, `${VALID_PROD_CA_FP}\n`, { mode: 0o400 });
+
+        const cfg = loadConfig({
+          NODE_ENV: 'production',
+          STORAGE_DIR: join(secretDir, 'data'),
+          COOKIE_SECRET_FILE: cookieFile,
+          ADMIN_INITIAL_PASSWORD_FILE: adminPassFile,
+          ROOT_CA_FINGERPRINT_FILE: caFpFile
+        });
+
+        expect(cfg.COOKIE_SECRET).toBe(VALID_PROD_COOKIE_SECRET);
+        expect(cfg.ADMIN_INITIAL_PASSWORD).toBe(VALID_PROD_ADMIN_PASS);
+        expect(cfg.ROOT_CA_FINGERPRINT).toBe(VALID_PROD_CA_FP);
+
+        // Missing *_FILE path -> MUST throw
+        expect(() =>
+          loadConfig({
+            NODE_ENV: 'production',
+            STORAGE_DIR: join(secretDir, 'data'),
+            COOKIE_SECRET_FILE: join(secretDir, 'does-not-exist'),
+            ADMIN_INITIAL_PASSWORD_FILE: adminPassFile,
+            ROOT_CA_FINGERPRINT_FILE: caFpFile
+          })
+        ).toThrow(/COOKIE_SECRET_FILE/);
+      } finally {
+        chmodSync(join(secretDir, 'cookie_secret'), 0o600);
+        chmodSync(join(secretDir, 'admin_password'), 0o600);
+        chmodSync(join(secretDir, 'ca_fingerprint'), 0o600);
+        rmSync(secretDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('SEC-T11: Filesystem Permissions 0700/0600 & No Plaintext Device Token in db.json (SV-15 / SC-15)', () => {
+    it('enforces 0700 on data/ and 0600 on db.json & signing-key.json and stores ONLY hashed device tokens on disk', async () => {
+      const parentDir = mkdtempSync(join(tmpdir(), 'signage-sec-t11-'));
+      const dataDir = join(parentDir, 'data');
+
+      const config = loadConfig({
+        PORT: '0',
+        NODE_ENV: 'production',
+        STORAGE_DIR: dataDir,
+        COOKIE_SECRET: VALID_PROD_COOKIE_SECRET,
+        ADMIN_INITIAL_PASSWORD: VALID_PROD_ADMIN_PASS,
+        ROOT_CA_FINGERPRINT: VALID_PROD_CA_FP
+      });
+
+      const app = buildApp(config);
+      await app.ready();
+
+      try {
+        // 1. Check directory and file permissions
+        const dataStat = statSync(dataDir);
+        expect(dataStat.mode & 0o777).toBe(0o700);
+
+        const dbFilePath = join(dataDir, 'db.json');
+        const dbStat = statSync(dbFilePath);
+        expect(dbStat.mode & 0o777).toBe(0o600);
+
+        // KeyService should persist signing-key.json with 0600 (verify directly via KeyService with dataDir)
+        const { KeyService } = await import('../src/keys/service.js');
+        new KeyService(dataDir);
+        const keyFilePath = join(dataDir, 'signing-key.json');
+        const keyStat = statSync(keyFilePath);
+        expect(keyStat.mode & 0o777).toBe(0o600);
+
+        // 2. Register & pair a device and verify NO plaintext device token is written to db.json
+        const deviceKeys = generateKeyPairSync('ec', {
+          namedCurve: 'P-256',
+          publicKeyEncoding: { type: 'spki', format: 'pem' },
+          privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+        });
+        const deviceJwk = createPublicKey(deviceKeys.publicKey).export({ format: 'jwk' });
+
+        const regRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/player/register',
+          payload: {
+            node_name: 'SecT11-Display',
+            pin_verifier: { alg: 'pbkdf2-sha256', iter: 600000, salt: 'abcd', hash: 'ef01' },
+            public_key: deviceJwk,
+            platform: 'linux-x86_64',
+            mode: 'desktop',
+            version: '1.0.0',
+            capabilities: {
+              codecs: ['h264'],
+              max_resolution: [1920, 1080],
+              audio_out: 'hdmi',
+              hls: true,
+              webrtc: false,
+              service_worker: false,
+              wake_lock: true,
+              mediacaps: {}
+            }
+          }
+        });
+        expect(regRes.statusCode).toBe(201);
+        const { device_id, pairing_code, poll_token } = regRes.json();
+
+        // Login as admin (with captcha in production mode)
+        const captcha = (app as any).captchaService.generate();
+        const captchaRecord = (app as any).captchaService.store.get(captcha.id);
+        const loginRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: {
+            username: 'admin',
+            password: VALID_PROD_ADMIN_PASS,
+            captcha_id: captcha.id,
+            captcha_answer: captchaRecord.text
+          }
+        });
+        expect(loginRes.statusCode).toBe(200);
+        const adminCookie = `__Host-session=${loginRes.cookies.find((c: any) => c.name === '__Host-session')!.value}`;
+        const adminCsrf = loginRes.json().csrf_token;
+
+        const pairRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/screens/screen-lobby-01/pair',
+          headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+          payload: { code: pairing_code }
+        });
+        expect(pairRes.statusCode).toBe(200);
+
+        // Node polls and receives the plaintext device_token once
+        const pollRes = await app.inject({
+          method: 'GET',
+          url: `/api/v1/player/pairing/${device_id}`,
+          headers: { authorization: `Poll ${poll_token}` }
+        });
+        expect(pollRes.statusCode).toBe(200);
+        const deviceToken = pollRes.json().device_token as string;
+        expect(deviceToken).toMatch(/^dev_tok_/);
+
+        // Verify db.json on disk contains ZERO plaintext device token (no dev_tok_, no raw_token, no pairing.device_token)
+        const rawDbContent = readFileSync(dbFilePath, 'utf-8');
+        expect(rawDbContent).not.toContain(deviceToken);
+        expect(rawDbContent).not.toContain('dev_tok_');
+        expect(rawDbContent).not.toContain('"raw_token"');
+        expect(rawDbContent).not.toContain('"device_token"');
+
+        // Verify device record HAS token_hash (64 hex SHA-256)
+        const parsedDb = JSON.parse(rawDbContent);
+        const savedDevice = parsedDb.devices.find((d: any) => d.id === device_id);
+        expect(savedDevice).toBeDefined();
+        expect(savedDevice.token_hash).toMatch(/^[0-9a-f]{64}$/);
+
+        // Verify device authentication STILL succeeds using the hashed token
+        const ts = Math.floor(Date.now() / 1000);
+        const nonce = 'sec-t11-nonce-001';
+        const strToSign = formatRestStringToSign('GET', '/api/v1/player/check', ts, nonce, '');
+        const sig = signP1363(deviceKeys.privateKey, strToSign);
+        const checkRes = await app.inject({
+          method: 'GET',
+          url: '/api/v1/player/check',
+          headers: {
+            authorization: `Device ${deviceToken}`,
+            'x-device-id': device_id,
+            'x-ts': String(ts),
+            'x-nonce': nonce,
+            'x-sig': sig
+          }
+        });
+        expect(checkRes.statusCode).toBe(200);
+      } finally {
+        (app as any).realtimeService.close();
+        await app.close();
+        rmSync(parentDir, { recursive: true, force: true });
       }
     });
   });

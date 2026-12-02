@@ -42,9 +42,13 @@ import {
   readSessionCookie,
   setSessionCookie
 } from './security/csrf.js';
+import { validateProductionSecrets } from './security/secrets.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
 export function buildApp(config: Config): FastifyInstance {
+  // SV-14: Pastikan produksi tidak pernah start dengan rahasia bawaan/lemah
+  validateProductionSecrets(config);
+
   const trustProxy = parseTrustProxyConfig(config.TRUST_PROXY);
   const app = Fastify({
     logger: false,

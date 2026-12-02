@@ -1,7 +1,10 @@
 import { buildApp } from './app.js';
 import { loadConfig } from './config/index.js';
+import { applySecureProcessUmask } from './security/secrets.js';
 
 async function main() {
+  // SV-15: terapkan umask 077 sebelum menyentuh berkas/direktori penyimpanan
+  applySecureProcessUmask();
   const config = loadConfig();
   const app = buildApp(config);
 

@@ -12,12 +12,26 @@ import {
   PAIRING_LONG_POLL_TIMEOUT_SECONDS
 } from '@signage/protocol';
 import type { Device, Pairing } from '../db/types.js';
+import { hashDeviceToken } from '../security/secrets.js';
 
 export class PairingService {
+  // Handoff sementara di memori (tidak pernah ditulis ke db.json — SV-15 / SC-15 / SEC-T11)
+  private pendingIssuedTokens = new Map<string, { token: string; expiresAt: number }>();
+
   constructor(
     private db: Database,
     private keyService: KeyService
   ) {}
+
+  private getPendingIssuedToken(deviceId: string): string | null {
+    const entry = this.pendingIssuedTokens.get(deviceId);
+    if (!entry) return null;
+    if (entry.expiresAt < Date.now()) {
+      this.pendingIssuedTokens.delete(deviceId);
+      return null;
+    }
+    return entry.token;
+  }
 
   register(req: PairingRegisterRequest): PairingRegisterResponse {
     const deviceId = randomUUID();
@@ -67,12 +81,16 @@ export class PairingService {
       return { status: 'expired' };
     }
 
-    if (pairing.used && pairing.device_token) {
-      return {
-        status: 'paired',
-        device_token: pairing.device_token,
-        server_signing_keys: [this.keyService.getKeyInfo()]
-      };
+    if (pairing.used) {
+      const issuedToken = this.getPendingIssuedToken(deviceId);
+      if (issuedToken) {
+        return {
+          status: 'paired',
+          device_token: issuedToken,
+          server_signing_keys: [this.keyService.getKeyInfo()]
+        };
+      }
+      return { status: 'expired' };
     }
 
     if (pairing.expires_at < Date.now()) {
@@ -86,12 +104,15 @@ export class PairingService {
     while (Date.now() - startTime < maxWaitMs) {
       await new Promise((resolve) => setTimeout(resolve, 500));
       const current = this.db.getPairingByDeviceId(deviceId);
-      if (current && current.used && current.device_token) {
-        return {
-          status: 'paired',
-          device_token: current.device_token,
-          server_signing_keys: [this.keyService.getKeyInfo()]
-        };
+      if (current && current.used) {
+        const issuedToken = this.getPendingIssuedToken(deviceId);
+        if (issuedToken) {
+          return {
+            status: 'paired',
+            device_token: issuedToken,
+            server_signing_keys: [this.keyService.getKeyInfo()]
+          };
+        }
       }
     }
 
@@ -147,11 +168,18 @@ export class PairingService {
     }
 
     const deviceToken = `dev_tok_${randomBytes(32).toString('hex')}`;
-    device.raw_token = deviceToken;
+    // SV-15 / SC-15: hanya simpan hash SHA-256 token di database; token plaintext hanya di RAM sementara saat handoff pairing
+    device.token_hash = hashDeviceToken(deviceToken);
+    delete device.raw_token;
     this.db.saveDevice(device);
 
+    this.pendingIssuedTokens.set(device.id, {
+      token: deviceToken,
+      expiresAt: Date.now() + PAIRING_CODE_EXPIRY_MINUTES * 60 * 1000
+    });
+
     pairing.used = true;
-    pairing.device_token = deviceToken;
+    delete pairing.device_token;
     this.db.savePairing(pairing);
 
     // Link device to screen
@@ -165,6 +193,7 @@ export class PairingService {
   revokeDevice(deviceId: string): boolean {
     const device = this.db.getDeviceById(deviceId);
     if (!device) return false;
+    this.pendingIssuedTokens.delete(deviceId);
     device.revoked_at = Date.now();
     this.db.saveDevice(device);
 

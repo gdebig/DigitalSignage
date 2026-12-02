@@ -1,8 +1,11 @@
 import { loadConfig } from './config/index.js';
 import { Database } from './db/database.js';
+import { applySecureProcessUmask } from './security/secrets.js';
 import { OFFLINE_THRESHOLD_SECONDS } from '@signage/protocol';
 
 async function main() {
+  // SV-15: terapkan umask 077 pada worker
+  applySecureProcessUmask();
   const config = loadConfig();
   const db = new Database(config.STORAGE_DIR);
   console.log(`[signage-worker] Maintenance worker started (storage=${config.STORAGE_DIR})`);

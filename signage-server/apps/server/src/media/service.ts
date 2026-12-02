@@ -1,6 +1,5 @@
 import {
   existsSync,
-  mkdirSync,
   writeFileSync,
   readdirSync,
   statSync,
@@ -17,6 +16,7 @@ import { hashSha256Hex } from '@signage/protocol';
 import type { Database } from '../db/database.js';
 import type { MediaItem } from '../db/types.js';
 import { safeJoin, safeJoinExistingFile, assertPathInsideDir } from '../security/safe-join.js';
+import { ensureSecureDir } from '../security/secrets.js';
 import {
   DEFAULT_MAX_IMAGE_BYTES,
   DEFAULT_MAX_VIDEO_BYTES,
@@ -44,12 +44,8 @@ export class MediaService {
   ) {
     this.mediaDir = safeJoin(storageDir, 'media');
     this.partsDir = safeJoin(this.mediaDir, '.parts');
-    if (!existsSync(this.mediaDir)) {
-      mkdirSync(this.mediaDir, { recursive: true });
-    }
-    if (!existsSync(this.partsDir)) {
-      mkdirSync(this.partsDir, { recursive: true });
-    }
+    ensureSecureDir(this.mediaDir);
+    ensureSecureDir(this.partsDir);
     this.syncExistingFiles();
   }
 

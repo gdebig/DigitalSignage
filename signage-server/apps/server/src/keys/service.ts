@@ -1,5 +1,5 @@
 import { generateKeyPairSync, createPublicKey } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync } from 'node:fs';
 import {
   signManifestObject,
   signCommandObject,
@@ -7,6 +7,7 @@ import {
   type SigningKeyInfo
 } from '@signage/protocol';
 import { safeJoin } from '../security/safe-join.js';
+import { ensureSecureDir, writeSecureFile } from '../security/secrets.js';
 
 interface PersistedSigningKey {
   kid: string;
@@ -27,6 +28,11 @@ export class KeyService {
 
     if (keyFile && existsSync(keyFile)) {
       try {
+        try {
+          chmodSync(keyFile, 0o600);
+        } catch {
+          // Abaikan pada FS non-POSIX
+        }
         const parsed: PersistedSigningKey = JSON.parse(readFileSync(keyFile, 'utf-8'));
         if (parsed.kid && parsed.privateKeyPem && parsed.publicKeyPem && parsed.jwk) {
           this.kid = parsed.kid;
@@ -55,9 +61,7 @@ export class KeyService {
 
     if (storageDir && keyFile) {
       try {
-        if (!existsSync(storageDir)) {
-          mkdirSync(storageDir, { recursive: true });
-        }
+        ensureSecureDir(storageDir);
         const payload: PersistedSigningKey = {
           kid: this.kid,
           privateKeyPem: this.privateKeyPem,
@@ -65,7 +69,7 @@ export class KeyService {
           jwk: this.jwk,
           createdAt: Date.now()
         };
-        writeFileSync(keyFile, JSON.stringify(payload, null, 2), { encoding: 'utf-8', mode: 0o600 });
+        writeSecureFile(keyFile, JSON.stringify(payload, null, 2));
       } catch (err) {
         console.warn('[KeyService] Failed to persist signing-key.json:', err);
       }

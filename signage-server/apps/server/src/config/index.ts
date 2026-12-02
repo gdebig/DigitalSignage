@@ -3,6 +3,7 @@ import * as constants from '@signage/protocol';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
+import { resolveSecretEnvFiles, validateProductionSecrets } from '../security/secrets.js';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 
@@ -88,7 +89,12 @@ export function loadConfig(env?: NodeJS.ProcessEnv): Config {
   if (!env) {
     loadDotEnv();
   }
-  return envSchema.parse(env ?? process.env);
+  // SV-14: muat rahasia dari berkas *_FILE (Docker secrets / /etc/signage/secrets/*)
+  const resolvedEnv = resolveSecretEnvFiles(env ?? process.env);
+  const parsed = envSchema.parse(resolvedEnv);
+  // SV-14: tolak boot produksi bila menggunakan rahasia bawaan, lemah, atau penanda-tempat
+  validateProductionSecrets(parsed);
+  return parsed;
 }
 
 export { constants };

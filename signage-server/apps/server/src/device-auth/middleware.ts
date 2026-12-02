@@ -5,6 +5,7 @@ import {
   verifyP1363
 } from '@signage/protocol';
 import type { Database } from '../db/database.js';
+import { verifyDeviceToken } from '../security/secrets.js';
 import { createPublicKey } from 'node:crypto';
 
 export function createDeviceAuthMiddleware(db: Database) {
@@ -49,7 +50,7 @@ export function createDeviceAuthMiddleware(db: Database) {
       return;
     }
 
-    if (device.raw_token !== token) {
+    if (!verifyDeviceToken(token, device.token_hash)) {
       reply.status(401).send({ error: 'Invalid device token' });
       return;
     }
