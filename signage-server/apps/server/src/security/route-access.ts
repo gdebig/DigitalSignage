@@ -1,7 +1,15 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Config } from '../config/index.js';
 import type { Database } from '../db/database.js';
 import type { AuthService } from '../auth/service.js';
 import type { MediaItem, Screen, Session, User, UserRole } from '../db/types.js';
+import {
+  clearSessionCookie,
+  isUnsafeHttpMethod,
+  readSessionCookie,
+  verifyCsrfAndOrigin,
+  verifyOriginAndFetchSite
+} from './csrf.js';
 
 export type RouteAccessClass =
   | 'public'
@@ -16,9 +24,6 @@ export type RouteAccessClass =
  * Rute yang tidak terdaftar akan ditolak dengan HTTP 403 dan menggagalkan validasi build/uji.
  */
 export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
-  // CORS preflight route registered by @fastify/cors (dihapus saat CORS dinonaktifkan di SK0-4)
-  'OPTIONS *': 'public',
-
   // Static CMS SPA & Public Health/Bootstrap Routes (SV-01 allowlist)
   'GET /': 'public',
   'GET /assets/*': 'public',
@@ -27,11 +32,9 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
   'GET /updates/:platform/latest': 'public',
   'GET /api/v1/config/fingerprint': 'public',
 
-  // Public Auth Entrypoints
+  // Public Auth Entrypoints (SV-03: /auth/register telah dihapus di SK0-4)
   'GET /api/v1/auth/captcha': 'public',
   'POST /api/v1/auth/login': 'public',
-  // Sementara tetap public hingga penghapusan pendaftaran mandiri pada tugas SK0-4 (Q-07)
-  'POST /api/v1/auth/register': 'public',
 
   // Authenticated Session Self-Service Routes
   'GET /api/v1/auth/me': 'session:user',
@@ -159,7 +162,8 @@ function parseSessionRole(access: RouteAccessClass): UserRole | null {
 export function registerRouteAccessControl(
   app: FastifyInstance,
   db: Database,
-  authService: AuthService
+  authService: AuthService,
+  config: Config
 ): void {
   const registeredRoutes = new Set<string>();
 
@@ -193,7 +197,22 @@ export function registerRouteAccessControl(
       return reply;
     }
 
-    if (access === 'public' || access === 'device') {
+    if (access === 'public') {
+      // SV-06: cegah login CSRF lintas-origin pada POST /api/v1/auth/login
+      if (lookupKey === 'POST /api/v1/auth/login') {
+        const originCheck = verifyOriginAndFetchSite(req, config);
+        if (!originCheck.ok) {
+          reply.status(403).send({
+            error: originCheck.error || 'Permintaan lintas-origin ditolak',
+            code: originCheck.code || 'csrf_origin_mismatch'
+          });
+          return reply;
+        }
+      }
+      return;
+    }
+
+    if (access === 'device') {
       return;
     }
 
@@ -206,7 +225,7 @@ export function registerRouteAccessControl(
       return reply;
     }
 
-    const sessionId = (req.cookies as Record<string, string | undefined> | undefined)?.session_id;
+    const sessionId = readSessionCookie(req, config);
     if (!sessionId) {
       reply.status(401).send({
         error: 'Autentikasi diperlukan',
@@ -217,7 +236,7 @@ export function registerRouteAccessControl(
 
     const session = db.getSession(sessionId);
     if (!session) {
-      reply.clearCookie('session_id');
+      clearSessionCookie(reply, config);
       reply.status(401).send({
         error: 'Sesi tidak valid atau telah kedaluwarsa',
         code: 'unauthenticated'
@@ -227,7 +246,7 @@ export function registerRouteAccessControl(
 
     const user = db.getUserById(session.user_id);
     if (!user) {
-      reply.clearCookie('session_id');
+      clearSessionCookie(reply, config);
       reply.status(401).send({
         error: 'Pengguna sesi tidak ditemukan',
         code: 'unauthenticated'
@@ -244,6 +263,18 @@ export function registerRouteAccessControl(
         code: 'forbidden'
       });
       return reply;
+    }
+
+    // SV-06: Semua metode tak aman (POST/PUT/PATCH/DELETE) pada sesi CMS wajib validasi CSRF + Origin + Sec-Fetch-Site
+    if (isUnsafeHttpMethod(method)) {
+      const csrfCheck = verifyCsrfAndOrigin(req, session, config);
+      if (!csrfCheck.ok) {
+        reply.status(403).send({
+          error: csrfCheck.error || 'Validasi CSRF gagal',
+          code: csrfCheck.code || 'csrf_token_invalid'
+        });
+        return reply;
+      }
     }
   });
 

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { apiFetch } from './api/client.ts';
+import { apiFetch, setCsrfToken } from './api/client.ts';
 
 interface User {
   id: string;
@@ -60,17 +60,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'screens' | 'groups' | 'playlists' | 'media' | 'audit' | 'settings' | 'users'>('screens');
 
-  // Login & Register form state
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('Admin123456!');
+  // Login form state (SV-03: pendaftaran mandiri dihapus; jangan hardcode sandi bawaan)
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
-  const [isRegisterMode, setIsRegisterMode] = useState(false);
-  const [regUsername, setRegUsername] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regConfirmPassword, setRegConfirmPassword] = useState('');
-  const [regName, setRegName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regError, setRegError] = useState('');
 
   // Captcha state
   const [captchaId, setCaptchaId] = useState('');
@@ -255,53 +248,13 @@ export default function App() {
     }
   }
 
-  async function handleRegister(e: React.FormEvent) {
-    e.preventDefault();
-    setRegError('');
-    if (!regUsername.trim()) {
-      setRegError('Username wajib diisi!');
-      return;
-    }
-    if (regPassword.length < 6) {
-      setRegError('Kata sandi minimal 6 karakter!');
-      return;
-    }
-    if (regPassword !== regConfirmPassword) {
-      setRegError('Konfirmasi kata sandi tidak cocok!');
-      return;
-    }
-    if (!captchaAnswer.trim()) {
-      setRegError('Kode Captcha wajib diisi!');
-      return;
-    }
-
-    try {
-      const res = await apiFetch('/api/v1/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          username: regUsername.trim(),
-          password: regPassword,
-          name: regName.trim() || regUsername.trim(),
-          email: regEmail.trim(),
-          captcha_id: captchaId,
-          captcha_answer: captchaAnswer.trim()
-        })
-      });
-      alert('Registrasi akun berhasil! Selamat datang di CMS Digital Signage.');
-      setCurrentUser(res.user);
-      loadDashboardData();
-    } catch (err: any) {
-      setRegError(err.message || 'Registrasi gagal');
-      fetchCaptcha();
-    }
-  }
-
   async function handleLogout() {
     try {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' });
     } catch (e) {
       console.warn('Logout notification error:', e);
     } finally {
+      setCsrfToken(null);
       setCurrentUser(null);
       fetchCaptcha();
     }
@@ -834,12 +787,10 @@ export default function App() {
     formData.append('file', file);
 
     try {
-      const res = await fetch('/api/v1/media/upload', {
+      await apiFetch('/api/v1/media/upload', {
         method: 'POST',
-        body: formData,
-        credentials: 'include'
+        body: formData
       });
-      if (!res.ok) throw new Error('Upload gagal');
       setUploadStatus('Unggahan berhasil!');
       loadDashboardData();
     } catch (err: any) {
@@ -871,47 +822,8 @@ export default function App() {
             <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginTop: '0.2rem' }}>Pusat Kontrol Layar & Manajemen Konten</p>
           </div>
 
-          {/* Switcher Tab */}
-          <div style={{ display: 'flex', background: '#0f172a', borderRadius: '6px', padding: '0.25rem', marginBottom: '1.5rem', border: '1px solid #334155' }}>
-            <button
-              type="button"
-              onClick={() => { setIsRegisterMode(false); setLoginError(''); setRegError(''); if (!captchaSvg) fetchCaptcha(); }}
-              style={{
-                flex: 1,
-                padding: '0.5rem',
-                border: 'none',
-                borderRadius: '4px',
-                background: !isRegisterMode ? '#0284c7' : 'transparent',
-                color: '#fff',
-                fontWeight: !isRegisterMode ? 'bold' : 'normal',
-                cursor: 'pointer',
-                fontSize: '0.85rem'
-              }}
-            >
-              Masuk (Login)
-            </button>
-            <button
-              type="button"
-              onClick={() => { setIsRegisterMode(true); setLoginError(''); setRegError(''); if (!captchaSvg) fetchCaptcha(); }}
-              style={{
-                flex: 1,
-                padding: '0.5rem',
-                border: 'none',
-                borderRadius: '4px',
-                background: isRegisterMode ? '#0284c7' : 'transparent',
-                color: '#fff',
-                fontWeight: isRegisterMode ? 'bold' : 'normal',
-                cursor: 'pointer',
-                fontSize: '0.85rem'
-              }}
-            >
-              Daftar Pengguna Baru
-            </button>
-          </div>
-
-          {!isRegisterMode ? (
-            /* FORM LOGIN */
-            <form onSubmit={handleLogin}>
+          {/* FORM LOGIN (SV-03: Pendaftaran mandiri dinonaktifkan; akun hanya dibuat oleh Admin) */}
+          <form onSubmit={handleLogin}>
               {loginError && (
                 <div style={{ color: '#ef4444', marginBottom: '1rem', fontSize: '0.85rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '0.6rem 0.8rem', borderRadius: '4px', lineHeight: 1.4 }}>
                   {loginError}
@@ -1014,155 +926,9 @@ export default function App() {
               </button>
 
               <div style={{ marginTop: '1.25rem', padding: '0.75rem', background: '#0f172a', borderRadius: '6px', border: '1px solid #334155', textAlign: 'center', fontSize: '0.8rem', color: '#94a3b8' }}>
-                Kredensial bawaan awal:<br />
-                Username: <strong style={{ color: '#38bdf8' }}>admin</strong> | Password: <strong style={{ color: '#38bdf8' }}>Admin123456!</strong>
+                Akun CMS hanya dikelola oleh Administrator sistem.
               </div>
-            </form>
-          ) : (
-            /* FORM REGISTER */
-            <form onSubmit={handleRegister}>
-              {regError && (
-                <div style={{ color: '#ef4444', marginBottom: '1rem', fontSize: '0.85rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '0.6rem 0.8rem', borderRadius: '4px', lineHeight: 1.4 }}>
-                  {regError}
-                </div>
-              )}
-              <div style={{ marginBottom: '0.85rem' }}>
-                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Nama Lengkap (Opsional)</label>
-                <input
-                  type="text"
-                  placeholder="Nama Lengkap Anda"
-                  value={regName}
-                  onChange={(e) => setRegName(e.target.value)}
-                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
-                />
-              </div>
-              <div style={{ marginBottom: '0.85rem' }}>
-                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Email (Opsional)</label>
-                <input
-                  type="email"
-                  placeholder="alamat@email.com"
-                  value={regEmail}
-                  onChange={(e) => setRegEmail(e.target.value)}
-                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
-                />
-              </div>
-              <div style={{ marginBottom: '0.85rem' }}>
-                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Username *</label>
-                <input
-                  type="text"
-                  placeholder="Username login (min 3 karakter)"
-                  value={regUsername}
-                  onChange={(e) => setRegUsername(e.target.value)}
-                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
-                />
-              </div>
-              <div style={{ marginBottom: '0.85rem' }}>
-                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Kata Sandi *</label>
-                <input
-                  type="password"
-                  placeholder="Minimal 6 karakter"
-                  value={regPassword}
-                  onChange={(e) => setRegPassword(e.target.value)}
-                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
-                />
-              </div>
-              <div style={{ marginBottom: '1rem' }}>
-                <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.85rem', color: '#94a3b8' }}>Konfirmasi Kata Sandi *</label>
-                <input
-                  type="password"
-                  placeholder="Ulangi kata sandi"
-                  value={regConfirmPassword}
-                  onChange={(e) => setRegConfirmPassword(e.target.value)}
-                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '4px' }}
-                />
-              </div>
-
-              {/* CAPTCHA ANTI-BOT */}
-              <div style={{ marginBottom: '1.25rem', background: '#090d16', padding: '0.85rem', borderRadius: '6px', border: '1px solid #334155' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                  <label style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>🔒 Verifikasi Captcha Anti-Bot</label>
-                  <button
-                    type="button"
-                    onClick={fetchCaptcha}
-                    disabled={captchaLoading}
-                    style={{ background: 'transparent', border: 'none', color: '#38bdf8', fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.2rem' }}
-                  >
-                    🔄 Muat Ulang
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.65rem' }}>
-                  <div
-                    style={{
-                      border: '1px solid #334155',
-                      borderRadius: '4px',
-                      overflow: 'hidden',
-                      width: '160px',
-                      height: '50px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      background: '#090d16',
-                      cursor: captchaError ? 'pointer' : 'default'
-                    }}
-                    onClick={captchaError ? fetchCaptcha : undefined}
-                    title={captchaError ? 'Klik untuk memuat ulang captcha' : undefined}
-                  >
-                    {captchaLoading ? (
-                      <div style={{ padding: '8px', color: '#38bdf8', fontSize: '11px', textAlign: 'center' }}>
-                        Memuat...
-                      </div>
-                    ) : captchaError ? (
-                      <div style={{ padding: '4px', color: '#ef4444', fontSize: '10px', textAlign: 'center', lineHeight: 1.2 }}>
-                        ⚠️ Gagal memuat.<br /><span style={{ textDecoration: 'underline' }}>Klik coba lagi</span>
-                      </div>
-                    ) : captchaSvg ? (
-                      <div
-                        style={{ width: '160px', height: '50px', display: 'flex' }}
-                        dangerouslySetInnerHTML={{ __html: captchaSvg }}
-                      />
-                    ) : (
-                      <div
-                        style={{ padding: '8px', color: '#38bdf8', fontSize: '11px', textAlign: 'center', cursor: 'pointer' }}
-                        onClick={fetchCaptcha}
-                      >
-                        Klik untuk memuat
-                      </div>
-                    )}
-                  </div>
-                  <span style={{ fontSize: '0.75rem', color: '#64748b', lineHeight: 1.3 }}>
-                    Ketik 5 karakter yang tampak pada gambar
-                  </span>
-                </div>
-
-                <input
-                  type="text"
-                  maxLength={6}
-                  placeholder="Masukkan 5 kode captcha"
-                  value={captchaAnswer}
-                  onChange={(e) => setCaptchaAnswer(e.target.value)}
-                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#38bdf8', fontWeight: 'bold', letterSpacing: '2px', textAlign: 'center', borderRadius: '4px', textTransform: 'uppercase' }}
-                />
-              </div>
-
-              <button
-                type="submit"
-                style={{ width: '100%', padding: '0.75rem', background: '#22c55e', color: '#0f172a', border: 'none', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.95rem' }}
-              >
-                Daftar Akun Kontributor
-              </button>
-
-              <div style={{ marginTop: '1rem', textAlign: 'center' }}>
-                <button
-                  type="button"
-                  onClick={() => { setIsRegisterMode(false); setLoginError(''); setRegError(''); }}
-                  style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '0.85rem', cursor: 'pointer', textDecoration: 'underline' }}
-                >
-                  Sudah punya akun? Masuk di sini
-                </button>
-              </div>
-            </form>
-          )}
+          </form>
         </div>
       </div>
     );

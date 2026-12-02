@@ -154,7 +154,7 @@ describe('Cross-Repo Integration: Server <-> Node Protocol', () => {
     expect(regData.device_id).toBeDefined();
     expect(regData.pairing_code).toHaveLength(6);
 
-    // 2. Admin logs in and pairs screen using pairing code (SK0-1 requires authenticated Admin session)
+    // 2. Admin logs in and pairs screen using pairing code (SK0-1 + SK0-4: __Host-session + X-CSRF-Token)
     const adminLoginRes = await serverApp.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
@@ -164,13 +164,18 @@ describe('Cross-Repo Integration: Server <-> Node Protocol', () => {
       }
     });
     expect(adminLoginRes.statusCode).toBe(200);
-    const adminSession = adminLoginRes.cookies.find((c: any) => c.name === 'session_id');
+    const adminSession = adminLoginRes.cookies.find((c: any) => c.name === '__Host-session');
+    const adminCsrf = adminLoginRes.json().csrf_token;
     expect(adminSession).toBeDefined();
+    expect(adminCsrf).toBeDefined();
 
     const pairRes = await serverApp.inject({
       method: 'POST',
       url: '/api/v1/screens/screen-lobby-01/pair',
-      headers: { cookie: `session_id=${adminSession!.value}` },
+      headers: {
+        cookie: `__Host-session=${adminSession!.value}`,
+        'x-csrf-token': adminCsrf
+      },
       payload: { code: regData.pairing_code }
     });
     expect(pairRes.statusCode).toBe(200);

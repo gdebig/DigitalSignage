@@ -38,6 +38,7 @@ describe('Signage Server End-to-End Suite', () => {
   let deviceToken: string;
   let serverPublicKeyPem: string;
   let adminCookie: string;
+  let adminCsrf: string;
 
   beforeAll(async () => {
     const config = loadConfig({
@@ -49,7 +50,7 @@ describe('Signage Server End-to-End Suite', () => {
     await app.ready();
     serverPublicKeyPem = (app as any).keyService.getPublicKeyPem();
 
-    // Authenticate admin session for protected CMS/ops endpoints (SK0-1)
+    // Authenticate admin session for protected CMS/ops endpoints (SK0-1 / SK0-4)
     const loginRes = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
@@ -58,7 +59,8 @@ describe('Signage Server End-to-End Suite', () => {
         password: 'Admin123456!'
       }
     });
-    adminCookie = `session_id=${loginRes.cookies.find((c: any) => c.name === 'session_id')!.value}`;
+    adminCookie = `__Host-session=${loginRes.cookies.find((c: any) => c.name === '__Host-session')!.value}`;
+    adminCsrf = loginRes.json().csrf_token;
   });
 
   afterAll(async () => {
@@ -103,6 +105,7 @@ describe('Signage Server End-to-End Suite', () => {
 
   describe('Admin Auth & CMS Screen Operations', () => {
     let sessionCookie: string;
+    let sessionCsrf: string;
 
     it('logs in admin with initial credentials', async () => {
       const res = await app.inject({
@@ -114,8 +117,9 @@ describe('Signage Server End-to-End Suite', () => {
         }
       });
       expect(res.statusCode).toBe(200);
-      expect(res.cookies.find((c) => c.name === 'session_id')).toBeDefined();
-      sessionCookie = res.cookies.find((c) => c.name === 'session_id')!.value;
+      expect(res.cookies.find((c) => c.name === '__Host-session')).toBeDefined();
+      sessionCookie = res.cookies.find((c) => c.name === '__Host-session')!.value;
+      sessionCsrf = res.json().csrf_token;
     });
 
     it('rejects invalid password', async () => {
@@ -134,7 +138,7 @@ describe('Signage Server End-to-End Suite', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/screens',
-        headers: { cookie: `session_id=${sessionCookie}` },
+        headers: { cookie: `__Host-session=${sessionCookie}`, 'x-csrf-token': sessionCsrf },
         payload: {
           id: 'test-screen-lobby',
           name: 'Lobby Screen Unit Test',
@@ -183,7 +187,7 @@ describe('Signage Server End-to-End Suite', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/screens/test-screen-lobby/pair',
-        headers: { cookie: adminCookie },
+        headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
         payload: {
           code: pairingCode
         }
@@ -402,7 +406,9 @@ describe('Signage Server End-to-End Suite', () => {
 
   describe('User Management, Profile, Reset Password, and Captcha Suite', () => {
     let adminSessionCookie: string;
+    let adminSessionCsrf: string;
     let contributorSessionCookie: string;
+    let contributorSessionCsrf: string;
     let createdUserId: string;
 
     it('generates an SVG captcha via GET /api/v1/auth/captcha', async () => {
@@ -448,34 +454,49 @@ describe('Signage Server End-to-End Suite', () => {
         }
       });
       expect(resValid.statusCode).toBe(200);
-      adminSessionCookie = resValid.cookies.find((c: any) => c.name === 'session_id')?.value!;
+      adminSessionCookie = resValid.cookies.find((c: any) => c.name === '__Host-session')?.value!;
+      adminSessionCsrf = resValid.json().csrf_token;
       expect(adminSessionCookie).toBeDefined();
+      expect(adminSessionCsrf).toBeDefined();
     });
 
-    it('registers a new contributor user via POST /api/v1/auth/register', async () => {
-      const captcha = (app as any).captchaService.generate();
-      const captchaRecord = (app as any).captchaService.store.get(captcha.id);
-
+    it('allows admin to create a new contributor user via POST /api/v1/users (SV-03: no self-register)', async () => {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/auth/register',
+        url: '/api/v1/users',
+        headers: {
+          cookie: `__Host-session=${adminSessionCookie}`,
+          'x-csrf-token': adminSessionCsrf
+        },
         payload: {
           username: 'kontributor_satu',
           password: 'Password123!',
+          role: 'contributor',
           name: 'Kontributor 1',
-          email: 'kontributor1@example.com',
-          captcha_id: captcha.id,
-          captcha_answer: captchaRecord.text
+          email: 'kontributor1@example.com'
         }
       });
 
       expect(res.statusCode).toBe(200);
       const json = res.json();
-      expect(json.user.username).toBe('kontributor_satu');
-      expect(json.user.role).toBe('contributor');
-      createdUserId = json.user.id;
-      contributorSessionCookie = res.cookies.find((c: any) => c.name === 'session_id')?.value!;
+      expect(json.username).toBe('kontributor_satu');
+      expect(json.role).toBe('contributor');
+      createdUserId = json.id;
+
+      // Contributor logs in
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: {
+          username: 'kontributor_satu',
+          password: 'Password123!'
+        }
+      });
+      expect(loginRes.statusCode).toBe(200);
+      contributorSessionCookie = loginRes.cookies.find((c: any) => c.name === '__Host-session')?.value!;
+      contributorSessionCsrf = loginRes.json().csrf_token;
       expect(contributorSessionCookie).toBeDefined();
+      expect(contributorSessionCsrf).toBeDefined();
     });
 
     it('allows contributor to update own profile and change password', async () => {
@@ -483,7 +504,8 @@ describe('Signage Server End-to-End Suite', () => {
         method: 'PUT',
         url: '/api/v1/auth/profile',
         headers: {
-          cookie: `session_id=${contributorSessionCookie}`
+          cookie: `__Host-session=${contributorSessionCookie}`,
+          'x-csrf-token': contributorSessionCsrf
         },
         payload: {
           name: 'Kontributor 1 Updated',
@@ -513,7 +535,7 @@ describe('Signage Server End-to-End Suite', () => {
         method: 'GET',
         url: '/api/v1/users',
         headers: {
-          cookie: `session_id=${contributorSessionCookie}`
+          cookie: `__Host-session=${contributorSessionCookie}`
         }
       });
       expect(resList.statusCode).toBe(403);
@@ -524,7 +546,7 @@ describe('Signage Server End-to-End Suite', () => {
         method: 'GET',
         url: '/api/v1/users',
         headers: {
-          cookie: `session_id=${adminSessionCookie}`
+          cookie: `__Host-session=${adminSessionCookie}`
         }
       });
 
@@ -540,7 +562,8 @@ describe('Signage Server End-to-End Suite', () => {
         method: 'POST',
         url: `/api/v1/users/${createdUserId}/reset-password`,
         headers: {
-          cookie: `session_id=${adminSessionCookie}`
+          cookie: `__Host-session=${adminSessionCookie}`,
+          'x-csrf-token': adminSessionCsrf
         },
         payload: {
           new_password: 'AdminResetPassword999!'
@@ -567,7 +590,8 @@ describe('Signage Server End-to-End Suite', () => {
         method: 'PUT',
         url: `/api/v1/users/${createdUserId}`,
         headers: {
-          cookie: `session_id=${adminSessionCookie}`
+          cookie: `__Host-session=${adminSessionCookie}`,
+          'x-csrf-token': adminSessionCsrf
         },
         payload: {
           name: 'Kontributor Diubah Admin',
@@ -585,7 +609,8 @@ describe('Signage Server End-to-End Suite', () => {
         method: 'DELETE',
         url: '/api/v1/users/usr-admin-01',
         headers: {
-          cookie: `session_id=${adminSessionCookie}`
+          cookie: `__Host-session=${adminSessionCookie}`,
+          'x-csrf-token': adminSessionCsrf
         }
       });
       expect(selfRes.statusCode).toBe(400);
@@ -595,7 +620,8 @@ describe('Signage Server End-to-End Suite', () => {
         method: 'DELETE',
         url: `/api/v1/users/${createdUserId}`,
         headers: {
-          cookie: `session_id=${adminSessionCookie}`
+          cookie: `__Host-session=${adminSessionCookie}`,
+          'x-csrf-token': adminSessionCsrf
         }
       });
       expect(delRes.statusCode).toBe(200);

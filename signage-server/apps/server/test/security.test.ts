@@ -18,9 +18,9 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
   let app: FastifyInstance;
   let tempDir: string;
 
-  let adminCookie: string;
-  let contributorCookie: string;
-  let userCookie: string;
+  let adminHeaders: Record<string, string>;
+  let contributorHeaders: Record<string, string>;
+  let userHeaders: Record<string, string>;
 
   const ALLOWED_GROUP_ID = 'group-sec-allowed';
   const DENIED_GROUP_ID = 'group-sec-denied';
@@ -152,22 +152,27 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
       ts: Date.now()
     });
 
-    // Login all three roles
-    const login = async (username: string, password: string) => {
+    // Login all three roles (__Host-session + X-CSRF-Token)
+    const login = async (username: string, password: string): Promise<Record<string, string>> => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/login',
         payload: { username, password }
       });
       expect(res.statusCode).toBe(200);
-      const cookie = res.cookies.find((c: any) => c.name === 'session_id');
+      const cookie = res.cookies.find((c: any) => c.name === '__Host-session');
       expect(cookie).toBeDefined();
-      return `session_id=${cookie!.value}`;
+      const csrfToken = res.json().csrf_token;
+      expect(csrfToken).toBeDefined();
+      return {
+        cookie: `__Host-session=${cookie!.value}`,
+        'x-csrf-token': csrfToken
+      };
     };
 
-    adminCookie = await login('admin', 'Admin123456!');
-    contributorCookie = await login('sec_contributor', 'ContribPass123!');
-    userCookie = await login('sec_user', 'ObserverPass123!');
+    adminHeaders = await login('admin', 'Admin123456!');
+    contributorHeaders = await login('sec_contributor', 'ContribPass123!');
+    userHeaders = await login('sec_user', 'ObserverPass123!');
   });
 
   afterAll(async () => {
@@ -207,7 +212,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
           url: '/api/v1/auth/login',
           payload: { username: 'admin', password: 'Admin123456!' }
         });
-        const cookie = `session_id=${loginRes.cookies.find((c: any) => c.name === 'session_id')!.value}`;
+        const cookie = `__Host-session=${loginRes.cookies.find((c: any) => c.name === '__Host-session')!.value}`;
 
         const resAnon = await testApp.inject({ method: 'GET', url: '/api/v1/secret-unregistered-route' });
         expect(resAnon.statusCode).toBe(403);
@@ -309,7 +314,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
 
   describe('3. RBAC Matrix: User (Observer) Role (SV-02)', () => {
     it('allows reading screens/groups ONLY within allowed_groups and own audit', async () => {
-      const screensRes = await app.inject({ method: 'GET', url: '/api/v1/screens', headers: { cookie: userCookie } });
+      const screensRes = await app.inject({ method: 'GET', url: '/api/v1/screens', headers: userHeaders });
       expect(screensRes.statusCode).toBe(200);
       const screens = screensRes.json();
       expect(screens.some((s: any) => s.id === ALLOWED_SCREEN_ID)).toBe(true);
@@ -318,32 +323,32 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
       const allowedScreenRes = await app.inject({
         method: 'GET',
         url: `/api/v1/screens/${ALLOWED_SCREEN_ID}`,
-        headers: { cookie: userCookie }
+        headers: userHeaders
       });
       expect(allowedScreenRes.statusCode).toBe(200);
 
       const deniedScreenRes = await app.inject({
         method: 'GET',
         url: `/api/v1/screens/${DENIED_SCREEN_ID}`,
-        headers: { cookie: userCookie }
+        headers: userHeaders
       });
       expect(deniedScreenRes.statusCode).toBe(403);
 
       const allowedScreenshotRes = await app.inject({
         method: 'GET',
         url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/screenshot`,
-        headers: { cookie: userCookie }
+        headers: userHeaders
       });
       expect(allowedScreenshotRes.statusCode).toBe(200);
 
       const deniedScreenshotRes = await app.inject({
         method: 'GET',
         url: `/api/v1/screens/${DENIED_SCREEN_ID}/screenshot`,
-        headers: { cookie: userCookie }
+        headers: userHeaders
       });
       expect(deniedScreenshotRes.statusCode).toBe(403);
 
-      const ownAuditRes = await app.inject({ method: 'GET', url: '/api/v1/audit/me', headers: { cookie: userCookie } });
+      const ownAuditRes = await app.inject({ method: 'GET', url: '/api/v1/audit/me', headers: userHeaders });
       expect(ownAuditRes.statusCode).toBe(200);
       const ownAudit = ownAuditRes.json();
       expect(ownAudit.every((a: any) => a.user_id === observerId)).toBe(true);
@@ -375,7 +380,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
         const res = await app.inject({
           method: req.method,
           url: req.url,
-          headers: { cookie: userCookie },
+          headers: userHeaders,
           payload: req.payload
         });
         expect(res.statusCode).toBe(403);
@@ -388,7 +393,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
       const putAllowedScreen = await app.inject({
         method: 'PUT',
         url: `/api/v1/screens/${ALLOWED_SCREEN_ID}`,
-        headers: { cookie: contributorCookie },
+        headers: contributorHeaders,
         payload: { playlist_id: PLAYLIST_ID }
       });
       expect(putAllowedScreen.statusCode).toBe(200);
@@ -396,7 +401,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
       const putAllowedGroup = await app.inject({
         method: 'PUT',
         url: `/api/v1/groups/${ALLOWED_GROUP_ID}`,
-        headers: { cookie: contributorCookie },
+        headers: contributorHeaders,
         payload: { playlist_id: PLAYLIST_ID }
       });
       expect(putAllowedGroup.statusCode).toBe(200);
@@ -404,7 +409,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
       const reloadAllowedGroup = await app.inject({
         method: 'POST',
         url: `/api/v1/groups/${ALLOWED_GROUP_ID}/reload`,
-        headers: { cookie: contributorCookie }
+        headers: contributorHeaders
       });
       expect(reloadAllowedGroup.statusCode).toBe(200);
 
@@ -412,7 +417,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
         const res = await app.inject({
           method: 'POST',
           url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/commands`,
-          headers: { cookie: contributorCookie },
+          headers: contributorHeaders,
           payload: { cmd: lightCmd }
         });
         expect(res.statusCode).toBe(200);
@@ -433,7 +438,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
         const res = await app.inject({
           method: req.method,
           url: req.url,
-          headers: { cookie: contributorCookie },
+          headers: contributorHeaders,
           payload: req.payload
         });
         expect(res.statusCode).toBe(403);
@@ -445,7 +450,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
         const res = await app.inject({
           method: 'POST',
           url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/commands`,
-          headers: { cookie: contributorCookie },
+          headers: contributorHeaders,
           payload: { cmd: impactfulCmd }
         });
         expect(res.statusCode).toBe(403);
@@ -467,7 +472,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
         const res = await app.inject({
           method: req.method,
           url: req.url,
-          headers: { cookie: contributorCookie },
+          headers: contributorHeaders,
           payload: req.payload
         });
         expect(res.statusCode).toBe(403);
@@ -478,14 +483,14 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
       const delOther = await app.inject({
         method: 'DELETE',
         url: `/api/v1/media/${otherMediaId}`,
-        headers: { cookie: contributorCookie }
+        headers: contributorHeaders
       });
       expect(delOther.statusCode).toBe(403);
 
       const delOwn = await app.inject({
         method: 'DELETE',
         url: `/api/v1/media/${ownMediaId}`,
-        headers: { cookie: contributorCookie }
+        headers: contributorHeaders
       });
       expect(delOwn.statusCode).toBe(200);
     });
@@ -493,21 +498,21 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
 
   describe('5. RBAC Matrix: Admin Role (SV-02)', () => {
     it('allows Admin full access to metrics, full audit, users, all groups, impactful commands, and deleting any media', async () => {
-      const metricsRes = await app.inject({ method: 'GET', url: '/metrics', headers: { cookie: adminCookie } });
+      const metricsRes = await app.inject({ method: 'GET', url: '/metrics', headers: adminHeaders });
       expect(metricsRes.statusCode).toBe(200);
 
-      const auditRes = await app.inject({ method: 'GET', url: '/api/v1/audit', headers: { cookie: adminCookie } });
+      const auditRes = await app.inject({ method: 'GET', url: '/api/v1/audit', headers: adminHeaders });
       expect(auditRes.statusCode).toBe(200);
       expect(auditRes.json().length).toBeGreaterThanOrEqual(2);
 
-      const screensRes = await app.inject({ method: 'GET', url: '/api/v1/screens', headers: { cookie: adminCookie } });
+      const screensRes = await app.inject({ method: 'GET', url: '/api/v1/screens', headers: adminHeaders });
       expect(screensRes.statusCode).toBe(200);
       expect(screensRes.json().some((s: any) => s.id === DENIED_SCREEN_ID)).toBe(true);
 
       const resetCmdRes = await app.inject({
         method: 'POST',
         url: `/api/v1/screens/${DENIED_SCREEN_ID}/commands`,
-        headers: { cookie: adminCookie },
+        headers: adminHeaders,
         payload: { cmd: 'cmd.reset' }
       });
       expect(resetCmdRes.statusCode).toBe(200);
@@ -515,7 +520,7 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
       const delMediaRes = await app.inject({
         method: 'DELETE',
         url: `/api/v1/media/${otherMediaId}`,
-        headers: { cookie: adminCookie }
+        headers: adminHeaders
       });
       expect(delMediaRes.statusCode).toBe(200);
     });
@@ -670,6 +675,7 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
   let app: FastifyInstance;
   let tempDir: string;
   let adminCookie: string;
+  let adminCsrf: string;
 
   // Minimal valid magic-byte payloads
   const VALID_PNG = Buffer.from([
@@ -718,7 +724,8 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
       url: '/api/v1/auth/login',
       payload: { username: 'admin', password: 'Admin123456!' }
     });
-    adminCookie = `session_id=${loginRes.cookies.find((c: any) => c.name === 'session_id')!.value}`;
+    adminCookie = `__Host-session=${loginRes.cookies.find((c: any) => c.name === '__Host-session')!.value}`;
+    adminCsrf = loginRes.json().csrf_token;
   });
 
   afterAll(async () => {
@@ -744,6 +751,7 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
         url: '/api/v1/media/upload',
         headers: {
           cookie: adminCookie,
+          'x-csrf-token': adminCsrf,
           'content-type': mp.contentType
         },
         payload: mp.payload
@@ -763,6 +771,7 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
       url: '/api/v1/media/upload',
       headers: {
         cookie: adminCookie,
+        'x-csrf-token': adminCsrf,
         'content-type': mpValid.contentType
       },
       payload: mpValid.payload
@@ -790,6 +799,7 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
       url: '/api/v1/media/upload',
       headers: {
         cookie: adminCookie,
+        'x-csrf-token': adminCsrf,
         'content-type': mpVideo.contentType
       },
       payload: mpVideo.payload
@@ -810,7 +820,7 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
     const resEicar = await app.inject({
       method: 'POST',
       url: '/api/v1/media/upload',
-      headers: { cookie: adminCookie, 'content-type': mpEicar.contentType },
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf, 'content-type': mpEicar.contentType },
       payload: mpEicar.payload
     });
     expect([415, 422]).toContain(resEicar.statusCode);
@@ -821,7 +831,7 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
     const resPoly = await app.inject({
       method: 'POST',
       url: '/api/v1/media/upload',
-      headers: { cookie: adminCookie, 'content-type': mpPoly.contentType },
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf, 'content-type': mpPoly.contentType },
       payload: mpPoly.payload
     });
     expect(resPoly.statusCode).toBe(422);
@@ -843,7 +853,7 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/media/upload',
-        headers: { cookie: adminCookie, 'content-type': mp.contentType },
+        headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf, 'content-type': mp.contentType },
         payload: mp.payload
       });
       expect(res.statusCode).toBe(200);
@@ -874,5 +884,459 @@ describe('SEC-T03: Secure Media Upload (Magic Bytes, Streaming .part, Sanitizati
         expect(readdirSync(partsDir)).toHaveLength(0);
       }
     }
+  });
+});
+
+describe('SEC-T04..T08: Register Removal, CORS Off, trustProxy, CSRF & __Host-session (SF-04..07 / SV-03,04,06,07,08)', () => {
+  let app: FastifyInstance;
+  let tempDir: string;
+
+  beforeAll(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'signage-sec-t04-t08-'));
+    const config = loadConfig({
+      PORT: '0',
+      NODE_ENV: 'test',
+      STORAGE_DIR: tempDir,
+      COOKIE_SECRET: 'sec-t04-t08-test-secret-32-chars-minimum'
+    });
+    app = buildApp(config);
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    (app as any).realtimeService.close();
+    await app.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  describe('SEC-T04: CSRF Protection, Origin/Sec-Fetch-Site Validation & __Host-session Cookie (SF-05 / SV-06)', () => {
+    it('sets __Host-session cookie with Secure; HttpOnly; SameSite=Strict; Path=/ and no Domain', async () => {
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { username: 'admin', password: 'Admin123456!' }
+      });
+      expect(loginRes.statusCode).toBe(200);
+      const setCookieRaw = loginRes.headers['set-cookie'];
+      const setCookieList = Array.isArray(setCookieRaw) ? setCookieRaw : setCookieRaw ? [String(setCookieRaw)] : [];
+      const hostCookieHeader = setCookieList.find((c) => c.startsWith('__Host-session='));
+      expect(hostCookieHeader).toBeDefined();
+      expect(hostCookieHeader).toContain('HttpOnly');
+      expect(hostCookieHeader).toContain('Secure');
+      expect(hostCookieHeader).toContain('SameSite=Strict');
+      expect(hostCookieHeader).toContain('Path=/');
+      expect(hostCookieHeader).not.toMatch(/Domain=/i);
+      expect(setCookieList.some((c) => c.startsWith('session_id='))).toBe(false);
+    });
+
+    it('rejects cross-origin, missing-token, wrong-token, and cross-site POST/PUT/DELETE with 403, while allowing valid CMS E2E flow', async () => {
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        headers: {
+          host: 'signage.local',
+          origin: 'https://signage.local',
+          'sec-fetch-site': 'same-origin'
+        },
+        payload: { username: 'admin', password: 'Admin123456!' }
+      });
+      expect(loginRes.statusCode).toBe(200);
+      const hostCookie = loginRes.cookies.find((c: any) => c.name === '__Host-session');
+      expect(hostCookie).toBeDefined();
+      const cookieHeader = `__Host-session=${hostCookie!.value}`;
+      const csrfToken = loginRes.json().csrf_token;
+      expect(typeof csrfToken).toBe('string');
+      expect(csrfToken.length).toBeGreaterThanOrEqual(32);
+
+      // 1. Safe GET works with __Host-session and returns csrf_token from /auth/me
+      const meRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        headers: { cookie: cookieHeader, host: 'signage.local' }
+      });
+      expect(meRes.statusCode).toBe(200);
+      expect(meRes.json().csrf_token).toBe(csrfToken);
+
+      // 2. POST without X-CSRF-Token -> 403
+      const noTokenRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/groups',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'https://signage.local',
+          'sec-fetch-site': 'same-origin'
+        },
+        payload: { id: 'grp-csrf-fail-1', name: 'Should Fail' }
+      });
+      expect(noTokenRes.statusCode).toBe(403);
+
+      // 3. POST with wrong X-CSRF-Token -> 403
+      const wrongTokenRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/groups',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'https://signage.local',
+          'sec-fetch-site': 'same-origin',
+          'x-csrf-token': '0'.repeat(csrfToken.length)
+        },
+        payload: { id: 'grp-csrf-fail-2', name: 'Should Fail' }
+      });
+      expect(wrongTokenRes.statusCode).toBe(403);
+
+      // 4. POST with valid token but foreign Origin -> 403
+      const foreignOriginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/groups',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'https://evil.example',
+          'x-csrf-token': csrfToken
+        },
+        payload: { id: 'grp-csrf-fail-3', name: 'Should Fail' }
+      });
+      expect(foreignOriginRes.statusCode).toBe(403);
+
+      // 5. POST with valid token but Origin: null -> 403
+      const nullOriginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/groups',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'null',
+          'x-csrf-token': csrfToken
+        },
+        payload: { id: 'grp-csrf-fail-4', name: 'Should Fail' }
+      });
+      expect(nullOriginRes.statusCode).toBe(403);
+
+      // 6. POST with valid token & matching Origin but Sec-Fetch-Site: cross-site -> 403
+      const crossSiteRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/groups',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'https://signage.local',
+          'sec-fetch-site': 'cross-site',
+          'x-csrf-token': csrfToken
+        },
+        payload: { id: 'grp-csrf-fail-5', name: 'Should Fail' }
+      });
+      expect(crossSiteRes.statusCode).toBe(403);
+
+      // 7. Valid CMS E2E flow: POST -> PUT -> DELETE -> logout with valid __Host-session + X-CSRF-Token + same-origin
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/groups',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'https://signage.local',
+          'sec-fetch-site': 'same-origin',
+          'x-csrf-token': csrfToken
+        },
+        payload: { id: 'grp-cms-e2e', name: 'CMS E2E Group' }
+      });
+      expect(createRes.statusCode).toBe(200);
+
+      // PUT without CSRF fails with 403
+      const putFailRes = await app.inject({
+        method: 'PUT',
+        url: '/api/v1/groups/grp-cms-e2e',
+        headers: { cookie: cookieHeader, host: 'signage.local', origin: 'https://signage.local' },
+        payload: { name: 'Unauthorized Update' }
+      });
+      expect(putFailRes.statusCode).toBe(403);
+
+      // PUT with CSRF succeeds
+      const putOkRes = await app.inject({
+        method: 'PUT',
+        url: '/api/v1/groups/grp-cms-e2e',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'https://signage.local',
+          'sec-fetch-site': 'same-origin',
+          'x-csrf-token': csrfToken
+        },
+        payload: { name: 'CMS E2E Group Updated' }
+      });
+      expect(putOkRes.statusCode).toBe(200);
+
+      // DELETE without CSRF fails with 403
+      const delFailRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/v1/groups/grp-cms-e2e',
+        headers: { cookie: cookieHeader, host: 'signage.local', origin: 'https://signage.local' }
+      });
+      expect(delFailRes.statusCode).toBe(403);
+
+      // DELETE with CSRF succeeds
+      const delOkRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/v1/groups/grp-cms-e2e',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'https://signage.local',
+          'sec-fetch-site': 'same-origin',
+          'x-csrf-token': csrfToken
+        }
+      });
+      expect(delOkRes.statusCode).toBe(200);
+
+      // Logout with CSRF succeeds
+      const logoutRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/logout',
+        headers: {
+          cookie: cookieHeader,
+          host: 'signage.local',
+          origin: 'https://signage.local',
+          'sec-fetch-site': 'same-origin',
+          'x-csrf-token': csrfToken
+        }
+      });
+      expect(logoutRes.statusCode).toBe(200);
+    });
+  });
+
+  describe('SEC-T05: CORS Disabled for Foreign Origins (SF-06 / SV-07)', () => {
+    it('never returns Access-Control-Allow-Origin or credentials for foreign origins', async () => {
+      const foreignOrigin = 'https://evil-attacker.example';
+
+      const getHealth = await app.inject({
+        method: 'GET',
+        url: '/healthz',
+        headers: { origin: foreignOrigin }
+      });
+      expect(getHealth.headers['access-control-allow-origin']).toBeUndefined();
+      expect(getHealth.headers['access-control-allow-credentials']).toBeUndefined();
+
+      const getCaptcha = await app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/captcha',
+        headers: { origin: foreignOrigin }
+      });
+      expect(getCaptcha.headers['access-control-allow-origin']).toBeUndefined();
+      expect(getCaptcha.headers['access-control-allow-credentials']).toBeUndefined();
+
+      const preflight = await app.inject({
+        method: 'OPTIONS',
+        url: '/api/v1/screens',
+        headers: {
+          origin: foreignOrigin,
+          'access-control-request-method': 'POST'
+        }
+      });
+      expect(preflight.headers['access-control-allow-origin']).toBeUndefined();
+      expect(preflight.headers['access-control-allow-credentials']).toBeUndefined();
+    });
+  });
+
+  describe('SEC-T06: Login Brute-Force Throttling & Uniform Response (SV-04)', () => {
+    it('throttles/locks out after repeated failed logins (50 attempts) with uniform error responses', async () => {
+      const tempDirBf = mkdtempSync(join(tmpdir(), 'signage-sec-t06-'));
+      const bfApp = buildApp(
+        loadConfig({
+          PORT: '0',
+          NODE_ENV: 'test',
+          STORAGE_DIR: tempDirBf,
+          COOKIE_SECRET: 'sec-t06-test-secret-32-chars-minimum-ok'
+        })
+      );
+      await bfApp.ready();
+
+      try {
+        // Uniform error response between existing account vs non-existent account
+        const resExistingUser = await bfApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          remoteAddress: '10.0.10.1',
+          payload: { username: 'admin', password: 'WrongPassword1!' }
+        });
+        const resUnknownUser = await bfApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          remoteAddress: '10.0.10.2',
+          payload: { username: 'totally_nonexistent_user_999', password: 'WrongPassword1!' }
+        });
+        expect(resExistingUser.statusCode).toBe(401);
+        expect(resUnknownUser.statusCode).toBe(401);
+        expect(resExistingUser.json()).toEqual(resUnknownUser.json());
+
+        // 50 brute-force attempts against admin from one IP -> must trigger 429 lockout with Retry-After
+        let count401 = 0;
+        let count429 = 0;
+        let hasRetryAfter = false;
+
+        for (let i = 0; i < 50; i++) {
+          const res = await bfApp.inject({
+            method: 'POST',
+            url: '/api/v1/auth/login',
+            remoteAddress: '10.0.10.50',
+            payload: { username: 'admin', password: `WrongPass_${i}!` }
+          });
+          if (res.statusCode === 401) count401++;
+          if (res.statusCode === 429) {
+            count429++;
+            if (res.headers['retry-after']) hasRetryAfter = true;
+          }
+        }
+
+        expect(count401).toBeLessThanOrEqual(5);
+        expect(count429).toBeGreaterThanOrEqual(45);
+        expect(hasRetryAfter).toBe(true);
+      } finally {
+        (bfApp as any).realtimeService.close();
+        await bfApp.close();
+        rmSync(tempDirBf, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('SEC-T07: Self-Registration Endpoint Removed (SF-04 / SV-03)', () => {
+    it('returns 404/405 for POST /api/v1/auth/register and POST /auth/register and creates no user', async () => {
+      const resApi = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: {
+          username: 'rogue_self_reg',
+          password: 'RoguePassword123!'
+        }
+      });
+      expect([404, 405]).toContain(resApi.statusCode);
+
+      const resShort = await app.inject({
+        method: 'POST',
+        url: '/auth/register',
+        headers: { accept: 'text/html' },
+        payload: {
+          username: 'rogue_self_reg_2',
+          password: 'RoguePassword123!'
+        }
+      });
+      expect([404, 405]).toContain(resShort.statusCode);
+
+      const db = (app as any).db;
+      expect(db.getUserByUsername('rogue_self_reg')).toBeUndefined();
+      expect(db.getUserByUsername('rogue_self_reg_2')).toBeUndefined();
+    });
+  });
+
+  describe('SEC-T08: trustProxy Allowlist, X-Forwarded-For Anti-Spoofing & Default Loopback Binding (SF-07 / SV-08)', () => {
+    it('defaults HOST to 127.0.0.1 and ignores spoofed X-Forwarded-For when connecting directly', async () => {
+      const defaultConfig = loadConfig({
+        NODE_ENV: 'test',
+        STORAGE_DIR: tempDir
+      });
+      expect(defaultConfig.HOST).toBe('127.0.0.1');
+
+      // Direct request to app with default TRUST_PROXY (disabled) -> X-Forwarded-For MUST be ignored
+      let seenIp = '';
+      const dir1 = mkdtempSync(join(tmpdir(), 'signage-sec-t08-direct-'));
+      const directApp = buildApp(
+        loadConfig({
+          PORT: '0',
+          NODE_ENV: 'test',
+          STORAGE_DIR: dir1,
+          COOKIE_SECRET: 'sec-t08-test-secret-32-chars-minimum-ok'
+        })
+      );
+      directApp.addHook('onRequest', async (req) => {
+        seenIp = req.ip;
+      });
+      await directApp.ready();
+      try {
+        await directApp.inject({
+          method: 'GET',
+          url: '/healthz',
+          remoteAddress: '192.168.50.25',
+          headers: { 'x-forwarded-for': '203.0.113.99' }
+        });
+        expect(seenIp).toBe('192.168.50.25');
+      } finally {
+        (directApp as any).realtimeService.close();
+        await directApp.close();
+        rmSync(dir1, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects wildcard TRUST_PROXY=true/* and honors X-Forwarded-For ONLY from explicit allowlisted proxy IPs', async () => {
+      // 1. Even if TRUST_PROXY=true is mistakenly set, wildcard trust must NOT be enabled
+      let seenWildcardIp = '';
+      const dirWild = mkdtempSync(join(tmpdir(), 'signage-sec-t08-wild-'));
+      const wildApp = buildApp(
+        loadConfig({
+          PORT: '0',
+          NODE_ENV: 'test',
+          STORAGE_DIR: dirWild,
+          TRUST_PROXY: 'true',
+          COOKIE_SECRET: 'sec-t08-wild-secret-32-chars-minimum-ok'
+        })
+      );
+      wildApp.addHook('onRequest', async (req) => {
+        seenWildcardIp = req.ip;
+      });
+      await wildApp.ready();
+      try {
+        await wildApp.inject({
+          method: 'GET',
+          url: '/healthz',
+          remoteAddress: '192.168.50.30',
+          headers: { 'x-forwarded-for': '198.51.100.42' }
+        });
+        expect(seenWildcardIp).toBe('192.168.50.30');
+      } finally {
+        (wildApp as any).realtimeService.close();
+        await wildApp.close();
+        rmSync(dirWild, { recursive: true, force: true });
+      }
+
+      // 2. Explicit proxy allowlist: untrusted peer ignored, trusted proxy honored
+      let seenProxyIp = '';
+      const dirAllow = mkdtempSync(join(tmpdir(), 'signage-sec-t08-allow-'));
+      const allowApp = buildApp(
+        loadConfig({
+          PORT: '0',
+          NODE_ENV: 'test',
+          STORAGE_DIR: dirAllow,
+          TRUST_PROXY: '172.20.0.10',
+          COOKIE_SECRET: 'sec-t08-allow-secret-32-chars-minimum-ok'
+        })
+      );
+      allowApp.addHook('onRequest', async (req) => {
+        seenProxyIp = req.ip;
+      });
+      await allowApp.ready();
+      try {
+        // Untrusted peer spoofing X-Forwarded-For -> ignored
+        await allowApp.inject({
+          method: 'GET',
+          url: '/healthz',
+          remoteAddress: '192.168.1.77',
+          headers: { 'x-forwarded-for': '203.0.113.10' }
+        });
+        expect(seenProxyIp).toBe('192.168.1.77');
+
+        // Trusted Caddy proxy IP -> honored
+        await allowApp.inject({
+          method: 'GET',
+          url: '/healthz',
+          remoteAddress: '172.20.0.10',
+          headers: { 'x-forwarded-for': '198.51.100.88' }
+        });
+        expect(seenProxyIp).toBe('198.51.100.88');
+      } finally {
+        (allowApp as any).realtimeService.close();
+        await allowApp.close();
+        rmSync(dirAllow, { recursive: true, force: true });
+      }
+    });
   });
 });

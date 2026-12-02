@@ -1,6 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
-import fastifyCors from '@fastify/cors';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyWebsocket from '@fastify/websocket';
 import { randomUUID } from 'node:crypto';
@@ -35,12 +34,21 @@ import {
   PathTraversalError
 } from './security/safe-join.js';
 import { UploadValidationError, DEFAULT_MAX_VIDEO_BYTES } from './security/upload.js';
+import {
+  clearSessionCookie,
+  LoginThrottle,
+  parseCorsAllowedOrigins,
+  parseTrustProxyConfig,
+  readSessionCookie,
+  setSessionCookie
+} from './security/csrf.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
 export function buildApp(config: Config): FastifyInstance {
+  const trustProxy = parseTrustProxyConfig(config.TRUST_PROXY);
   const app = Fastify({
     logger: false,
-    trustProxy: true,
+    trustProxy,
     bodyLimit: 50 * 1024 * 1024
   });
 
@@ -49,6 +57,7 @@ export function buildApp(config: Config): FastifyInstance {
   const db = new Database(config.STORAGE_DIR);
   const authService = new AuthService(db);
   const captchaService = new CaptchaService();
+  const loginThrottle = new LoginThrottle();
   const keyService = new KeyService(isTestEnv ? undefined : config.STORAGE_DIR);
   const pairingService = new PairingService(db, keyService);
   const manifestService = new ManifestService(db, keyService);
@@ -70,11 +79,20 @@ export function buildApp(config: Config): FastifyInstance {
     });
   }
 
-  // Register plugins
-  app.register(fastifyCors, {
-    origin: true,
-    credentials: true
-  });
+  // SV-07: CORS dinonaktifkan secara default (CMS same-origin).
+  // Hanya jika CORS_ALLOWED_ORIGINS diatur eksplisit, izinkan origin tepat pada allowlist (tidak pernah origin:true/*).
+  const allowedCorsOrigins = parseCorsAllowedOrigins(config.CORS_ALLOWED_ORIGINS);
+  if (allowedCorsOrigins.size > 0) {
+    app.addHook('onSend', async (req, reply, payload) => {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      if (origin && allowedCorsOrigins.has(origin.toLowerCase())) {
+        reply.header('Access-Control-Allow-Origin', origin);
+        reply.header('Access-Control-Allow-Credentials', 'true');
+        reply.header('Vary', 'Origin');
+      }
+      return payload;
+    });
+  }
 
   app.register(fastifyCookie, {
     secret: config.COOKIE_SECRET
@@ -88,8 +106,8 @@ export function buildApp(config: Config): FastifyInstance {
 
   app.register(fastifyWebsocket);
 
-  // Register global default-deny & RBAC route access control (SK0-1 / SV-01 / SV-02)
-  registerRouteAccessControl(app, db, authService);
+  // Register global default-deny, RBAC & CSRF route access control (SK0-1 / SK0-4 / SV-01 / SV-02 / SV-06)
+  registerRouteAccessControl(app, db, authService, config);
 
   // Allow empty body on application/json requests without throwing 400 Bad Request
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
@@ -256,7 +274,9 @@ export function buildApp(config: Config): FastifyInstance {
 
   // Helper to get authenticated session user
   function getSessionUser(req: any): User | null {
-    const sessionId = req.cookies.session_id;
+    const authUser = getAuthUser(req);
+    if (authUser) return authUser;
+    const sessionId = readSessionCookie(req, config);
     if (!sessionId) return null;
     const session = db.getSession(sessionId);
     if (!session) return null;
@@ -298,6 +318,17 @@ export function buildApp(config: Config): FastifyInstance {
       return;
     }
 
+    const normalizedUsername = String(username).trim();
+    const clientIp = req.ip || 'unknown';
+    const throttleStatus = loginThrottle.check(normalizedUsername, clientIp);
+    if (!throttleStatus.allowed) {
+      reply
+        .header('Retry-After', String(throttleStatus.retryAfterSeconds ?? 60))
+        .status(429)
+        .send({ error: 'Terlalu banyak percobaan login gagal. Silakan coba lagi nanti.' });
+      return;
+    }
+
     const isTest = config.NODE_ENV === 'test' || process.env.VITEST === 'true';
     // Verify Captcha: required if captcha_id is passed, or outside test environment
     if (captcha_id || !isTest) {
@@ -307,26 +338,26 @@ export function buildApp(config: Config): FastifyInstance {
       }
     }
 
-    const user = db.getUserByUsername(username);
-    if (!user || !authService.verifyPassword(password, user.password_hash)) {
+    const user = db.getUserByUsername(normalizedUsername);
+    if (!user || !authService.verifyPassword(String(password), user.password_hash)) {
+      loginThrottle.recordFailure(normalizedUsername, clientIp);
+      // Respons seragam (tanpa enumerasi keberadaan akun — SV-04 / SEC-T06)
       reply.status(401).send({ error: 'Username atau kata sandi tidak valid' });
       return;
     }
 
     if (user.totp_enabled && user.totp_secret) {
       if (!totp_code || !authService.verifyTotp(user.totp_secret, totp_code)) {
+        loginThrottle.recordFailure(normalizedUsername, clientIp);
         reply.status(401).send({ error: 'Kode TOTP tidak valid atau belum diisi', mfa_required: true });
         return;
       }
     }
 
+    loginThrottle.recordSuccess(normalizedUsername);
+
     const { session, csrfToken } = authService.createSession(user);
-    reply.setCookie('session_id', session.id, {
-      path: '/',
-      httpOnly: true,
-      secure: config.NODE_ENV === 'production',
-      sameSite: 'strict'
-    });
+    setSessionCookie(reply, config, session.id);
 
     db.saveAudit({
       id: randomUUID(),
@@ -334,7 +365,7 @@ export function buildApp(config: Config): FastifyInstance {
       action: 'login',
       target_type: 'user',
       target_id: user.id,
-      details: { username: user.username, role: user.role },
+      details: { username: user.username, role: user.role, ip: clientIp },
       ts: Date.now()
     });
 
@@ -351,89 +382,7 @@ export function buildApp(config: Config): FastifyInstance {
     };
   });
 
-  app.post('/api/v1/auth/register', async (req, reply) => {
-    const { username, password, captcha_id, captcha_answer, name, email } = req.body as any;
-    if (!username || !password) {
-      reply.status(400).send({ error: 'Username dan kata sandi wajib diisi' });
-      return;
-    }
-
-    const trimmedUsername = String(username).trim();
-    if (trimmedUsername.length < 3) {
-      reply.status(400).send({ error: 'Username minimal 3 karakter' });
-      return;
-    }
-
-    if (!/^[a-zA-Z0-9_\-\.]+$/.test(trimmedUsername)) {
-      reply.status(400).send({ error: 'Username hanya boleh berupa huruf, angka, titik, strip (-), dan garis bawah (_)' });
-      return;
-    }
-
-    if (String(password).length < 6) {
-      reply.status(400).send({ error: 'Kata sandi minimal 6 karakter' });
-      return;
-    }
-
-    const isTest = config.NODE_ENV === 'test' || process.env.VITEST === 'true';
-    // Verify Captcha
-    if (captcha_id || !isTest) {
-      if (!captchaService.verify(captcha_id, captcha_answer)) {
-        reply.status(400).send({ error: 'Jawaban Captcha tidak tepat atau telah kedaluwarsa. Silakan muat ulang captcha dan coba lagi.' });
-        return;
-      }
-    }
-
-    const existing = db.getUserByUsername(trimmedUsername);
-    if (existing) {
-      reply.status(400).send({ error: `Username "${trimmedUsername}" sudah digunakan. Silakan gunakan username lain.` });
-      return;
-    }
-
-    const newUser: User = {
-      id: `usr-${randomUUID().slice(0, 8)}`,
-      username: trimmedUsername,
-      password_hash: authService.hashPassword(String(password)),
-      role: 'contributor', // Pendaftaran mandiri default role Kontributor
-      name: name ? String(name).trim() : trimmedUsername,
-      email: email ? String(email).trim() : '',
-      totp_enabled: false,
-      created_at: Date.now()
-    };
-
-    db.saveUser(newUser);
-
-    const { session, csrfToken } = authService.createSession(newUser);
-    reply.setCookie('session_id', session.id, {
-      path: '/',
-      httpOnly: true,
-      secure: config.NODE_ENV === 'production',
-      sameSite: 'strict'
-    });
-
-    db.saveAudit({
-      id: randomUUID(),
-      user_id: newUser.id,
-      action: 'register',
-      target_type: 'user',
-      target_id: newUser.id,
-      details: { username: newUser.username, role: newUser.role },
-      ts: Date.now()
-    });
-
-    return {
-      ok: true,
-      message: 'Registrasi berhasil',
-      user: {
-        id: newUser.id,
-        username: newUser.username,
-        role: newUser.role,
-        name: newUser.name,
-        email: newUser.email,
-        totp_enabled: newUser.totp_enabled
-      },
-      csrf_token: csrfToken
-    };
-  });
+  // SV-03 / SF-04: Pendaftaran mandiri (POST /api/v1/auth/register) dihapus; akun hanya dibuat oleh Admin.
 
   app.put('/api/v1/auth/profile', async (req, reply) => {
     const user = getSessionUser(req);
@@ -506,27 +455,27 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.post('/api/v1/auth/logout', async (req, reply) => {
-    const sessionId = req.cookies.session_id;
+    const sessionId = readSessionCookie(req, config);
     if (sessionId) {
       db.deleteSession(sessionId);
     }
-    reply.clearCookie('session_id');
+    clearSessionCookie(reply, config);
     return { ok: true };
   });
 
   app.get('/api/v1/auth/me', async (req, reply) => {
-    const sessionId = req.cookies.session_id;
+    const sessionId = readSessionCookie(req, config);
     if (!sessionId) {
       return { user: null };
     }
     const session = db.getSession(sessionId);
     if (!session) {
-      reply.clearCookie('session_id');
+      clearSessionCookie(reply, config);
       return { user: null };
     }
     const user = db.getUserById(session.user_id);
     if (!user) {
-      reply.clearCookie('session_id');
+      clearSessionCookie(reply, config);
       return { user: null };
     }
     return {
@@ -1326,7 +1275,7 @@ export function buildApp(config: Config): FastifyInstance {
       });
     }
     const accept = req.headers.accept || '';
-    if (!req.url.startsWith('/api/') && !req.url.startsWith('/assets/') && accept.includes('text/html') && cmsDistPath) {
+    if (req.method === 'GET' && !req.url.startsWith('/api/') && !req.url.startsWith('/assets/') && accept.includes('text/html') && cmsDistPath) {
       const indexFile = safeJoinExistingFile(cmsDistPath, 'index.html');
       if (indexFile) {
         return reply

@@ -60,7 +60,8 @@ function resolveDefaultStorageDir(): string {
 
 const envSchema = z.object({
   PORT: z.coerce.number().default(3000),
-  HOST: z.string().default('0.0.0.0'),
+  // SV-08: default mengikat loopback (127.0.0.1); di Docker/LAN belakang proxy diatur eksplisit lewat env
+  HOST: z.string().default('127.0.0.1'),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   DATABASE_URL: z.string().optional(),
   STORAGE_DIR: z.string().default(resolveDefaultStorageDir),
@@ -68,7 +69,17 @@ const envSchema = z.object({
   ROOT_CA_FINGERPRINT: z.string().default('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'),
   ADMIN_INITIAL_USERNAME: z.string().default('admin'),
   ADMIN_INITIAL_PASSWORD: z.string().default('Admin123456!'),
-  RELEASE_SIGNING_KEY: z.string().optional()
+  RELEASE_SIGNING_KEY: z.string().optional(),
+  // SV-08: Daftar IP/CIDR reverse proxy tepercaya (dipisah koma); kosong = nonaktif (jangan pernah true/*)
+  TRUST_PROXY: z.string().optional().default(''),
+  // SV-07: Daftar origin CORS eksplisit (dipisah koma); kosong = CORS nonaktif total
+  CORS_ALLOWED_ORIGINS: z.string().optional().default(''),
+  // SV-06: Origin CMS eksplisit (opsional, mis. https://signage.local) untuk pemeriksaan Origin/Referer
+  CMS_ORIGIN: z.string().optional().default(''),
+  // SV-06: Opt-in HTTP dev cookie lokal (hanya berlaku bila NODE_ENV=development; diabaikan di production)
+  ALLOW_INSECURE_DEV_COOKIE: z
+    .preprocess((v) => (typeof v === 'string' ? v.toLowerCase() === 'true' : Boolean(v)), z.boolean())
+    .default(false)
 });
 
 export type Config = z.infer<typeof envSchema>;
