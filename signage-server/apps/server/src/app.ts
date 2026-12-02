@@ -21,6 +21,14 @@ import { MediaService } from './media/service.js';
 import { UpdatesService } from './updates/service.js';
 import { OpsService } from './ops/service.js';
 import { createDeviceAuthMiddleware } from './device-auth/middleware.js';
+import {
+  registerRouteAccessControl,
+  canAccessGroup,
+  canAccessScreen,
+  canDeleteMedia,
+  isLightCommand,
+  getAuthUser
+} from './security/route-access.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
 export function buildApp(config: Config): FastifyInstance {
@@ -73,6 +81,9 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.register(fastifyWebsocket);
+
+  // Register global default-deny & RBAC route access control (SK0-1 / SV-01 / SV-02)
+  registerRouteAccessControl(app, db, authService);
 
   // Allow empty body on application/json requests without throwing 400 Bad Request
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
@@ -508,7 +519,7 @@ export function buildApp(config: Config): FastifyInstance {
     const admin = requireAdmin(req, reply);
     if (!admin) return;
 
-    const { username, password, role, name, email } = req.body as any;
+    const { username, password, role, name, email, allowed_groups } = req.body as any;
     if (!username || !password) {
       reply.status(400).send({ error: 'Username dan kata sandi wajib diisi' });
       return;
@@ -541,6 +552,7 @@ export function buildApp(config: Config): FastifyInstance {
       role: assignedRole as any,
       name: name ? String(name).trim() : trimmed,
       email: email ? String(email).trim() : '',
+      allowed_groups: Array.isArray(allowed_groups) ? allowed_groups.map(String) : [],
       totp_enabled: false,
       created_at: Date.now()
     };
@@ -553,7 +565,7 @@ export function buildApp(config: Config): FastifyInstance {
       action: 'create_user',
       target_type: 'user',
       target_id: newUser.id,
-      details: { username: newUser.username, role: newUser.role },
+      details: { username: newUser.username, role: newUser.role, allowed_groups: newUser.allowed_groups },
       ts: Date.now()
     });
 
@@ -563,6 +575,7 @@ export function buildApp(config: Config): FastifyInstance {
       role: newUser.role,
       name: newUser.name,
       email: newUser.email,
+      allowed_groups: newUser.allowed_groups,
       totp_enabled: newUser.totp_enabled,
       created_at: newUser.created_at
     };
@@ -579,7 +592,7 @@ export function buildApp(config: Config): FastifyInstance {
       return;
     }
 
-    const { username, role, name, email } = req.body as any;
+    const { username, role, name, email, allowed_groups } = req.body as any;
 
     if (role && role !== targetUser.role) {
       const validRoles = ['admin', 'contributor', 'user'];
@@ -609,6 +622,7 @@ export function buildApp(config: Config): FastifyInstance {
 
     if (name !== undefined) targetUser.name = String(name).trim();
     if (email !== undefined) targetUser.email = String(email).trim();
+    if (Array.isArray(allowed_groups)) targetUser.allowed_groups = allowed_groups.map(String);
 
     db.saveUser(targetUser);
 
@@ -618,7 +632,7 @@ export function buildApp(config: Config): FastifyInstance {
       action: 'update_user',
       target_type: 'user',
       target_id: targetUser.id,
-      details: { username: targetUser.username, role: targetUser.role },
+      details: { username: targetUser.username, role: targetUser.role, allowed_groups: targetUser.allowed_groups },
       ts: Date.now()
     });
 
@@ -628,6 +642,7 @@ export function buildApp(config: Config): FastifyInstance {
       role: targetUser.role,
       name: targetUser.name,
       email: targetUser.email,
+      allowed_groups: targetUser.allowed_groups || [],
       totp_enabled: targetUser.totp_enabled,
       created_at: targetUser.created_at
     };
@@ -855,9 +870,10 @@ export function buildApp(config: Config): FastifyInstance {
     }
   };
 
-  // Screens CRUD
-  app.get('/api/v1/screens', async () => {
-    return db.listScreens();
+  // Screens CRUD (SV-02 + per-group authorization)
+  app.get('/api/v1/screens', async (req) => {
+    const user = getAuthUser(req)!;
+    return db.listScreens().filter((s) => canAccessScreen(user, s));
   });
 
   app.post('/api/v1/screens', async (req) => {
@@ -881,20 +897,30 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.get('/api/v1/screens/:id', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
     const screen = db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
     }
+    if (!canAccessScreen(user, screen)) {
+      reply.status(403).send({ error: 'Akses ditolak: layar berada di luar grup izin Anda', code: 'forbidden' });
+      return;
+    }
     return screen;
   });
 
   app.get('/api/v1/screens/:id/screenshot', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
     const screen = db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
+      return;
+    }
+    if (!canAccessScreen(user, screen)) {
+      reply.status(403).send({ error: 'Akses ditolak: layar berada di luar grup izin Anda', code: 'forbidden' });
       return;
     }
     return {
@@ -906,16 +932,27 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.put('/api/v1/screens/:id', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
     const screen = db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
     }
+    if (!canAccessScreen(user, screen)) {
+      reply.status(403).send({ error: 'Akses ditolak: layar berada di luar grup izin Anda', code: 'forbidden' });
+      return;
+    }
     const body = req.body as any;
+    if (body.group_id !== undefined && body.group_id !== screen.group_id) {
+      if (!canAccessGroup(user, body.group_id)) {
+        reply.status(403).send({ error: 'Akses ditolak: grup tujuan berada di luar grup izin Anda', code: 'forbidden' });
+        return;
+      }
+      screen.group_id = body.group_id || null;
+    }
     if (body.name !== undefined) screen.name = body.name;
     if (body.orientation !== undefined) screen.orientation = body.orientation;
-    if (body.group_id !== undefined) screen.group_id = body.group_id || null;
     if (body.playlist_id !== undefined) screen.playlist_id = body.playlist_id || null;
     if (body.timezone !== undefined) screen.timezone = body.timezone;
     db.saveScreen(screen);
@@ -934,9 +971,10 @@ export function buildApp(config: Config): FastifyInstance {
     return { ok: true, message: `Screen ${id} deleted` };
   });
 
-  // Groups CRUD
-  app.get('/api/v1/groups', async () => {
-    return db.listGroups();
+  // Groups CRUD (SV-02 + per-group authorization)
+  app.get('/api/v1/groups', async (req) => {
+    const user = getAuthUser(req)!;
+    return db.listGroups().filter((g) => canAccessGroup(user, g.id));
   });
 
   app.post('/api/v1/groups', async (req, reply) => {
@@ -957,20 +995,30 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.get('/api/v1/groups/:id', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
     const group = db.getGroupById(id);
     if (!group) {
       reply.status(404).send({ error: 'Group not found' });
       return;
     }
+    if (!canAccessGroup(user, group.id)) {
+      reply.status(403).send({ error: 'Akses ditolak: grup berada di luar izin Anda', code: 'forbidden' });
+      return;
+    }
     return group;
   });
 
   app.put('/api/v1/groups/:id', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
     const group = db.getGroupById(id);
     if (!group) {
       reply.status(404).send({ error: 'Group not found' });
+      return;
+    }
+    if (!canAccessGroup(user, group.id)) {
+      reply.status(403).send({ error: 'Akses ditolak: grup berada di luar izin Anda', code: 'forbidden' });
       return;
     }
     const body = req.body as any;
@@ -1002,10 +1050,15 @@ export function buildApp(config: Config): FastifyInstance {
 
   // Reload all screens in a group
   app.post('/api/v1/groups/:id/reload', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
     const group = db.getGroupById(id);
     if (!group) {
       reply.status(404).send({ error: 'Group not found' });
+      return;
+    }
+    if (!canAccessGroup(user, group.id)) {
+      reply.status(403).send({ error: 'Akses ditolak: grup berada di luar izin Anda', code: 'forbidden' });
       return;
     }
     const screens = db.listScreens().filter((s) => s.group_id === id);
@@ -1121,6 +1174,7 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.post('/api/v1/screens/:id/commands', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
     const { cmd, params } = req.body as { cmd: string; params?: any };
     if (!cmd) {
@@ -1130,6 +1184,15 @@ export function buildApp(config: Config): FastifyInstance {
     const screen = db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
+      return;
+    }
+    if (!canAccessScreen(user, screen)) {
+      reply.status(403).send({ error: 'Akses ditolak: layar berada di luar grup izin Anda', code: 'forbidden' });
+      return;
+    }
+    // SV-02: Hanya perintah ringan (reload/screenshot/check) yang boleh dikirim Kontributor
+    if (user.role !== 'admin' && !isLightCommand(cmd)) {
+      reply.status(403).send({ error: 'Akses ditolak: perintah berdampak hanya dapat dikirim oleh Admin', code: 'forbidden' });
       return;
     }
     if (!screen.device_id) {
@@ -1145,13 +1208,14 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.post('/api/v1/media/upload', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const data = await req.file();
     if (!data) {
       reply.status(400).send({ error: 'No file uploaded' });
       return;
     }
     const buffer = await data.toBuffer();
-    const media = mediaService.saveUploadedBuffer(data.filename, buffer, data.mimetype);
+    const media = mediaService.saveUploadedBuffer(data.filename, buffer, data.mimetype, user.id);
 
     // Refresh all screen manifests to immediately include new media
     refreshScreenManifests();
@@ -1160,10 +1224,15 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.delete('/api/v1/media/:id', async (req, reply) => {
+    const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
     const media = db.getMediaById(id);
     if (!media) {
       reply.status(404).send({ error: 'Media not found' });
+      return;
+    }
+    if (!canDeleteMedia(user, media)) {
+      reply.status(403).send({ error: 'Akses ditolak: Kontributor hanya dapat menghapus media miliknya sendiri', code: 'forbidden' });
       return;
     }
     db.deleteMedia(id);
@@ -1175,8 +1244,23 @@ export function buildApp(config: Config): FastifyInstance {
     return db.listAudit();
   });
 
-  app.get('/api/v1/proofofplay', async () => {
-    return db.listProofOfPlay();
+  app.get('/api/v1/audit/me', async (req) => {
+    const user = getAuthUser(req)!;
+    return db.listAudit().filter((a) => a.user_id === user.id);
+  });
+
+  app.get('/api/v1/proofofplay', async (req) => {
+    const user = getAuthUser(req)!;
+    if (user.role === 'admin') {
+      return db.listProofOfPlay();
+    }
+    const allowedScreenIds = new Set(
+      db
+        .listScreens()
+        .filter((s) => canAccessScreen(user, s))
+        .map((s) => s.id)
+    );
+    return db.listProofOfPlay().filter((p) => allowedScreenIds.has(p.screen_id));
   });
 
   app.setNotFoundHandler((req, reply) => {

@@ -1,0 +1,12 @@
+# OPEN_QUESTIONS — signage-node
+
+Tambahkan pertanyaan di sini alih-alih menebak. Format: `- [ ] Q-nn (tanggal) pertanyaan — dampak — usulan`.
+
+- [ ] Q-01 (2026-12-01) Satuan `hello.ts` (detik atau ms) pada implementasi saat ini? — memengaruhi validasi toleransi di server (S0-3) — periksa `signer.ts`/`connection.ts` dan `realtime/service.ts`, samakan dengan `X-Ts` (detik).
+- [ ] Q-02 (2026-12-01) Perilaku `cmd.restart`: restart proses player atau reboot OS? — dokumentasikan; sediakan `cmd.reboot` terpisah bila perlu — periksa `command.ts`.
+- [ ] Q-03 (2026-12-01) Perintah non-interaktif overlay root pada versi Raspberry Pi OS yang dipakai (`raspi-config nonint enable_overlayfs`?) — N1-9 — verifikasi pada image nyata dan catat di `reports/`.
+- [ ] Q-04 (2026-12-01) Model TV yang dipakai dan dukungan CEC — N2-3 — uji `cec-ctl --list-devices`.
+- [ ] Q-05 (2026-12-01) Server CA: apakah root CA Caddy dipakai (sidik jari dari `show-ca-fingerprint.sh`)? Nilai `ROOT_CA_FINGERPRINT` default di server hanyalah penanda-tempat — N1-10.
+- [ ] Q-06 (2026-12-02) Tooling `pnpm lint` dan `pnpm typecheck` di `signage-node`: `eslint` belum ada di `devDependencies` (jatuh ke ESLint sistem v6.4.0 tanpa konfigurasi) dan `apps/desktop` tidak memiliki `tsconfig.json` sehingga `pnpm -r exec tsc --noEmit` gagal di `apps/desktop`. — dampak: gerbang verifikasi `lint` dan `typecheck` di `AGENTS.md` tidak dapat lulus sebelum diperbaiki — usulan: seragamkan kebijakan ESLint dengan `signage-server` (lihat `signage-server/docs/OPEN_QUESTIONS.md` Q-12) dan pastikan `typecheck` mencakup seluruh paket TS node.
+- [ ] Q-07 (2026-12-02) Skrip `pnpm test:security` pada `signage-node` belum terdaftar dan belum ada berkas uji `SEC-T30..T44` sebelum tugas `SN0-1..SN0-4` dikerjakan. — dampak: perintah `pnpm test:security` pada repo node belum memiliki suite sebelum fase K0 node — usulan: siapkan entry `test:security` dan mulai isi dengan `SEC-T30/T31` saat mengerjakan `SN0-1` setelah `SK0-*` server selesai (sesuai urutan `README2.md`).
+- [ ] Q-08 (2026-12-02) Uji `test/cross-repo.test.ts` pada `signage-node` memakai server lokal HTTP loopback untuk menguji integrasi server↔node; setelah `SK0-1` server mewajibkan sesi admin pada `/api/v1/screens*`, periksa apakah `cross-repo.test.ts` memanggil endpoint CMS server tanpa autentikasi. — dampak: uji lintas-repo dapat gagal jika tidak menyertakan sesi admin — usulan: verifikasi dan perbarui `cross-repo.test.ts` bila terdampak.

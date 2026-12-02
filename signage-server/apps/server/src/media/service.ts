@@ -59,7 +59,8 @@ export class MediaService {
   saveUploadedBuffer(
     name: string,
     buffer: Buffer,
-    mime: string
+    mime: string,
+    uploadedBy?: string | null
   ): MediaItem {
     const id = `med-${randomUUID().slice(0, 8)}`;
     const sha256 = hashSha256Hex(buffer);
@@ -83,6 +84,7 @@ export class MediaService {
       size: buffer.length,
       sha256,
       path: filePath,
+      uploaded_by: uploadedBy ?? null,
       meta: {
         originalName: name
       },

@@ -1,0 +1,280 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Database } from '../db/database.js';
+import type { AuthService } from '../auth/service.js';
+import type { MediaItem, Screen, Session, User, UserRole } from '../db/types.js';
+
+export type RouteAccessClass =
+  | 'public'
+  | 'device'
+  | 'session:user'
+  | 'session:contributor'
+  | 'session:admin';
+
+/**
+ * Tabel otorisasi eksplisit untuk SEMUA rute pada aplikasi (SV-01 Default-Tolak & SV-02 RBAC).
+ * Setiap rute yang didaftarkan di Fastify WAJIB terdaftar di tabel ini.
+ * Rute yang tidak terdaftar akan ditolak dengan HTTP 403 dan menggagalkan validasi build/uji.
+ */
+export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
+  // CORS preflight route registered by @fastify/cors (dihapus saat CORS dinonaktifkan di SK0-4)
+  'OPTIONS *': 'public',
+
+  // Static CMS SPA & Public Health/Bootstrap Routes (SV-01 allowlist)
+  'GET /': 'public',
+  'GET /assets/*': 'public',
+  'GET /favicon.ico': 'public',
+  'GET /healthz': 'public',
+  'GET /updates/:platform/latest': 'public',
+  'GET /api/v1/config/fingerprint': 'public',
+
+  // Public Auth Entrypoints
+  'GET /api/v1/auth/captcha': 'public',
+  'POST /api/v1/auth/login': 'public',
+  // Sementara tetap public hingga penghapusan pendaftaran mandiri pada tugas SK0-4 (Q-07)
+  'POST /api/v1/auth/register': 'public',
+
+  // Authenticated Session Self-Service Routes
+  'GET /api/v1/auth/me': 'session:user',
+  'PUT /api/v1/auth/profile': 'session:user',
+  'POST /api/v1/auth/logout': 'session:user',
+
+  // Ops Metrics (SV-02: Admin only)
+  'GET /metrics': 'session:admin',
+
+  // User Management (SV-02: Admin only)
+  'GET /api/v1/users': 'session:admin',
+  'POST /api/v1/users': 'session:admin',
+  'PUT /api/v1/users/:id': 'session:admin',
+  'DELETE /api/v1/users/:id': 'session:admin',
+  'POST /api/v1/users/:id/reset-password': 'session:admin',
+
+  // Player Public Onboarding / Pairing Routes (SV-01 allowlist)
+  'POST /api/v1/player/register': 'public',
+  'GET /api/v1/player/pairing/:device_id': 'public',
+
+  // Player Authenticated Device Protocol Routes (deviceAuthMiddleware / WS hello)
+  'GET /api/v1/player/manifest': 'device',
+  'GET /api/v1/player/assets/:id': 'device',
+  'POST /api/v1/player/status': 'device',
+  'POST /api/v1/player/events': 'device',
+  'POST /api/v1/player/uploads': 'device',
+  'GET /api/v1/player/check': 'device',
+  'GET /ws/player': 'device',
+
+  // Screens Management (SV-02 + per-group enforcement in handlers)
+  'GET /api/v1/screens': 'session:user',
+  'POST /api/v1/screens': 'session:admin',
+  'GET /api/v1/screens/:id': 'session:user',
+  'GET /api/v1/screens/:id/screenshot': 'session:user',
+  'PUT /api/v1/screens/:id': 'session:contributor',
+  'DELETE /api/v1/screens/:id': 'session:admin',
+  'POST /api/v1/screens/:id/pair': 'session:admin',
+  'POST /api/v1/screens/:id/unpair': 'session:admin',
+  // Light commands allowed for contributor on allowed group; impactful commands restricted to admin in handler
+  'POST /api/v1/screens/:id/commands': 'session:contributor',
+
+  // Groups Management (SV-02 + per-group enforcement in handlers)
+  'GET /api/v1/groups': 'session:user',
+  'POST /api/v1/groups': 'session:admin',
+  'GET /api/v1/groups/:id': 'session:user',
+  'PUT /api/v1/groups/:id': 'session:contributor',
+  'DELETE /api/v1/groups/:id': 'session:admin',
+  'POST /api/v1/groups/:id/reload': 'session:contributor',
+
+  // Playlists Management (SV-02: Contributor+ for CRUD, User for read)
+  'GET /api/v1/playlists': 'session:user',
+  'POST /api/v1/playlists': 'session:contributor',
+  'GET /api/v1/playlists/:id': 'session:user',
+  'PUT /api/v1/playlists/:id': 'session:contributor',
+  'DELETE /api/v1/playlists/:id': 'session:contributor',
+
+  // Media Management (SV-02: Contributor+ upload & delete own; Admin delete any)
+  'GET /api/v1/media': 'session:user',
+  'POST /api/v1/media/upload': 'session:contributor',
+  'DELETE /api/v1/media/:id': 'session:contributor',
+
+  // Audit & Proof-of-Play (SV-02: full audit Admin only; own audit all authenticated roles)
+  'GET /api/v1/audit': 'session:admin',
+  'GET /api/v1/audit/me': 'session:user',
+  'GET /api/v1/proofofplay': 'session:user'
+};
+
+/**
+ * Perintah ringan yang diizinkan untuk Kontributor pada grup layar miliknya (SV-02).
+ * Seluruh perintah lain (reset, migrate, reboot, token.rotate, freeze, restart, dll.)
+ * hanya boleh dijalankan oleh Admin (fail-closed).
+ */
+const LIGHT_COMMANDS = new Set([
+  'cmd.reload',
+  'cmd.screenshot',
+  'cmd.check',
+  'reload',
+  'screenshot',
+  'check'
+]);
+
+export function isLightCommand(cmd: string): boolean {
+  return LIGHT_COMMANDS.has(String(cmd).trim());
+}
+
+export function canAccessGroup(user: User, groupId?: string | null): boolean {
+  if (user.role === 'admin') return true;
+  if (!groupId) return false;
+  if (!Array.isArray(user.allowed_groups)) return false;
+  return user.allowed_groups.includes(groupId);
+}
+
+export function canAccessScreen(user: User, screen: Screen): boolean {
+  if (user.role === 'admin') return true;
+  return canAccessGroup(user, screen.group_id);
+}
+
+export function canDeleteMedia(user: User, media: MediaItem): boolean {
+  if (user.role === 'admin') return true;
+  if (user.role === 'contributor') {
+    return Boolean(media.uploaded_by && media.uploaded_by === user.id);
+  }
+  return false;
+}
+
+export function getAuthUser(req: FastifyRequest): User | null {
+  return ((req as any).authUser as User | undefined) || null;
+}
+
+export function getAuthSession(req: FastifyRequest): Session | null {
+  return ((req as any).authSession as Session | undefined) || null;
+}
+
+function parseSessionRole(access: RouteAccessClass): UserRole | null {
+  if (access === 'session:user') return 'user';
+  if (access === 'session:contributor') return 'contributor';
+  if (access === 'session:admin') return 'admin';
+  return null;
+}
+
+/**
+ * Mendaftarkan hook global `onRoute` (pencatatan & validasi tabel routeAccess)
+ * serta hook global `onRequest` (default-tolak + pemeriksaan sesi & peran RBAC).
+ */
+export function registerRouteAccessControl(
+  app: FastifyInstance,
+  db: Database,
+  authService: AuthService
+): void {
+  const registeredRoutes = new Set<string>();
+
+  app.addHook('onRoute', (routeOptions) => {
+    const methods = Array.isArray(routeOptions.method) ? routeOptions.method : [routeOptions.method];
+    for (const m of methods) {
+      const upper = String(m).toUpperCase();
+      // Fastify secara otomatis membuat rute HEAD pendamping untuk GET; abaikan HEAD otomatis
+      if (upper === 'HEAD') continue;
+      registeredRoutes.add(`${upper} ${routeOptions.url}`);
+    }
+  });
+
+  app.addHook('onRequest', async (req: FastifyRequest, reply: FastifyReply) => {
+    const routeUrl = req.routeOptions?.url;
+    // Biarkan notFoundHandler menangani URL yang tidak cocok dengan rute mana pun (404)
+    if (!routeUrl) {
+      return;
+    }
+
+    const method = req.method.toUpperCase();
+    const lookupKey = method === 'HEAD' ? `GET ${routeUrl}` : `${method} ${routeUrl}`;
+    const access = ROUTE_ACCESS[lookupKey];
+
+    // SV-01 Default-tolak: rute yang tidak terdaftar pada tabel routeAccess wajib ditolak (403)
+    if (!access) {
+      reply.status(403).send({
+        error: 'Rute tidak terdaftar pada kebijakan akses (default-deny)',
+        code: 'route_unregistered'
+      });
+      return reply;
+    }
+
+    if (access === 'public' || access === 'device') {
+      return;
+    }
+
+    const requiredRole = parseSessionRole(access);
+    if (!requiredRole) {
+      reply.status(403).send({
+        error: 'Konfigurasi akses rute tidak valid',
+        code: 'forbidden'
+      });
+      return reply;
+    }
+
+    const sessionId = (req.cookies as Record<string, string | undefined> | undefined)?.session_id;
+    if (!sessionId) {
+      reply.status(401).send({
+        error: 'Autentikasi diperlukan',
+        code: 'unauthenticated'
+      });
+      return reply;
+    }
+
+    const session = db.getSession(sessionId);
+    if (!session) {
+      reply.clearCookie('session_id');
+      reply.status(401).send({
+        error: 'Sesi tidak valid atau telah kedaluwarsa',
+        code: 'unauthenticated'
+      });
+      return reply;
+    }
+
+    const user = db.getUserById(session.user_id);
+    if (!user) {
+      reply.clearCookie('session_id');
+      reply.status(401).send({
+        error: 'Pengguna sesi tidak ditemukan',
+        code: 'unauthenticated'
+      });
+      return reply;
+    }
+
+    (req as any).authUser = user;
+    (req as any).authSession = session;
+
+    if (!authService.hasRole(user.role, requiredRole)) {
+      reply.status(403).send({
+        error: 'Akses ditolak: peran tidak memiliki izin untuk operasi ini',
+        code: 'forbidden'
+      });
+      return reply;
+    }
+  });
+
+  const assertAllRoutesRegistered = () => {
+    const unregistered: string[] = [];
+    for (const key of registeredRoutes) {
+      if (!(key in ROUTE_ACCESS)) {
+        unregistered.push(key);
+      }
+    }
+
+    const stale: string[] = [];
+    for (const key of Object.keys(ROUTE_ACCESS)) {
+      if (!registeredRoutes.has(key)) {
+        stale.push(key);
+      }
+    }
+
+    if (unregistered.length > 0 || stale.length > 0) {
+      const parts: string[] = [];
+      if (unregistered.length > 0) {
+        parts.push(`Unregistered routes missing from ROUTE_ACCESS: ${unregistered.join(', ')}`);
+      }
+      if (stale.length > 0) {
+        parts.push(`Stale entries in ROUTE_ACCESS not registered in app: ${stale.join(', ')}`);
+      }
+      throw new Error(parts.join(' | '));
+    }
+  };
+
+  (app as any).registeredRoutes = registeredRoutes;
+  (app as any).routeAccess = ROUTE_ACCESS;
+  (app as any).assertAllRoutesRegistered = assertAllRoutesRegistered;
+}

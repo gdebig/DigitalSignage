@@ -1,65 +1,113 @@
 # Architecture — signage-node
 
-Turunan SDD Node bagian 2–10. Kontrak dengan server: `PROTOCOL_CONTRACT.md`.
+Turunan SDD v2.1.0 bagian 4, 10, 11, 12. Kontrak dengan server: `PROTOCOL_CONTRACT.md` v1.1.
 
 ## 1. Prinsip
-Satu **Player Core** (TypeScript) dibungkus **shell tipis** per platform. Semua logika tayang, sinkronisasi, dan keamanan ada di core; shell hanya menyediakan jendela, penyimpanan, kunci, penguncian OS, mulai otomatis, dan pembaruan. Core hanya bergantung pada adaptor berantarmuka tetap.
+Satu **Player Core** (TypeScript) dibungkus **shell tipis**. Semua logika tayang, sinkronisasi, keamanan ada di core; shell menyediakan jendela, penyimpanan, kunci, jaringan, penguncian OS, mulai otomatis, watchdog. Core hanya bergantung pada adaptor berantarmuka tetap. **Shell prioritas: Linux Kiosk (`apps/host` + Chromium)**.
 
 ```
-┌────────────── Shell (Tauri/Rust | Kotlin | Browser) ──────────────┐
-│  Adapter: Net · KeyStore · Storage · Kiosk · Updater · DeviceInfo │
-│  ┌──────────────────────── Player Core (TS) ───────────────────┐  │
-│  │ Connection Mgr · Auth/Signer · Sync Engine · Asset Cache     │  │
-│  │ Scheduler(engine) · Renderer · Command Handler · Telemetry   │  │
-│  │ Lock Manager · Clock                                         │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────────────────────┘
+systemd ─▶ signage-node.service (apps/host, Node.js)  ◀── watchdog (sd_notify) / Restart=always
+              │  127.0.0.1:5174 (loopback saja)
+              │   /            : UI (apps/web dist)
+              │   /__state/*   : identitas (identity.json), konfigurasi
+              │   /__media/*   : aset (<sha256>, Range, .part, commit+verifikasi hash)
+              │   /__sign      : tanda tangan ECDSA (kunci tinggal di host)
+              │   /__sysinfo   : disk/CPU/mem/suhu     /__alive : denyut render
+              │   (N1-10) /__net/* : gateway ke server (TLS pin CA)
+              ▼
+signage-kiosk.service/skrip ─▶ chromium --kiosk http://127.0.0.1:5174 (gelung relaunch)
+              │
+   ┌──────────┴────────── Player Core (TS, di halaman) ─────────────────┐
+   │ Connection · Auth/Signer · Sync · Asset Cache · Scheduler · Renderer │
+   │ Command · Telemetry · Lock · Clock                                   │
+   └──────────────────────────────────────────────────────────────────────┘
         │ HTTPS 443 outbound (pin CA)
         ▼ Server
 ```
 
-## 2. Adaptor (antarmuka tetap)
-| Adaptor | Tugas | Desktop (Tauri) | Android | Browser |
-|---|---|---|---|---|
-| `Net` | HTTP/WS/SSE dengan pin CA, Range, backoff | Rust (`rustls` verifikator kustom, `tokio`); core memanggil lewat IPC/command; WebView tidak memanggil server | OkHttp + TrustManager/network security config (pin fingerprint) | `fetch`/WebSocket (tanpa pin; cadangan) |
-| `KeyStore` | Kunci ECDSA P-256 tak dapat diekspor; tanda tangan; rahasia lokal | Rust: `keyring` (Credential Manager/libsecret) + `p256` | Android Keystore | WebCrypto `extractable:false` |
-| `Storage` | Manifest, aset (berkas bernama SHA-256), antrean event, konfigurasi | Rust: `rusqlite` + berkas; WebView memuat aset lewat protokol kustom | SQLite + berkas privat | Cache Storage + IndexedDB |
-| `Kiosk` | Fullscreen, kunci, auto-start, sesi | Windows: Assigned Access + auto-start; Linux: sesi kiosk tanpa desktop + systemd; macOS: Login Item/launchd | HOME launcher default + screen pinning + boot receiver + overlay + pengecualian baterai | `--kiosk --autoplay-policy=no-user-gesture-required` |
-| `Updater` | Periksa/pasang pembaruan bertanda tangan + rollback | `tauri-plugin-updater` ← `/updates/{platform}/latest` | Sideload APK terkelola, verifikasi tanda tangan | Service Worker |
-| `DeviceInfo` | CPU, memori, ruang, `capabilities`, audio out | Rust (`sysinfo`) + MediaCapabilities di WebView | Android API | Navigator |
+## 2. Adaptor (antarmuka tetap, `packages/player-core/src/adapters.ts`)
+| Adaptor | Linux Kiosk (BARU) | Web dev (`adapters/web.ts`, dipertahankan) |
+|---|---|---|
+| `KeyStore` | `HostKeyStoreAdapter`: kunci dibuat/disimpan host (`0600`), `sign()` → `POST /__sign`; kunci publik via `GET /__state/pubkey` | WebCrypto/@noble di `localStorage` (**hanya dev**, tampilkan peringatan) |
+| `Storage` | `HostStorageAdapter`: `getItem/setItem` ke `/__state/kv` (JSON atomik); `saveAsset` per potongan ke `/__media/<sha>.part`, `commit`; `getAssetUri` = `http://127.0.0.1:5174/__media/<sha>` | `localStorage` + IndexedDB |
+| `DeviceInfo` | `HostDeviceInfoAdapter`: nilai nyata dari `/__sysinfo` | stub |
+| `Net` | N1-10: `/__net/*` gateway dengan pin CA; sebelum itu `fetch` langsung (penyimpangan tercatat) | `fetch`/WebSocket |
+| `Kiosk` | Dikelola systemd + skrip kiosk, bukan oleh halaman | — |
+| `Updater` | F2: paket/tarball bertanda tangan + rollback pasca-update | — |
+| `DisplayPower` | F2: `cec-ctl`/`cec-client` | — |
+Semua adaptor memenuhi antarmuka yang sama sehingga `player-core` tidak berubah.
 
-## 3. Modul Player Core (`packages/player-core`)
+## 3. Modul Player Core (perubahan v2.1 ditandai ★)
 | Modul | Tugas |
 |---|---|
-| Connection Manager | WS (`signage.v1`, `hello` bertanda tangan) → SSE → polling; reconnect 1/2/4…60 s jitter 20%; patuhi `Retry-After`; ping 25 s |
-| Auth & Signer | Tandatangani permintaan (§3 kontrak), verifikasi tanda tangan manifest dan perintah, kelola kunci publik server (`keys`) |
-| Sync Engine | Manifest bersyarat (ETag), verifikasi, diff aset, unduh paralel (2, Range), SHA-256, aktivasi atomik, GC aset setelah 24 jam |
-| Asset Cache | Penyimpanan berkas bernama SHA-256, resume, ruang bebas (`policy.free_space_min`) |
-| Scheduler | `packages/engine`: entri tayang pada waktu terkoreksi, zona waktu layar, prioritas, RRULE; berjalan tanpa server |
-| Renderer | Tayang per tipe: gambar, `<video>` (audio menyala, loop, volume policy), animasi, web Live (iframe sandbox + allowlist; desktop dapat WebView penuh)/Snapshot, YouTube IFrame API, HLS (hls.js), widget, dokumen sebagai gambar; satu decoder video aktif; satu sumber audio aktif |
-| Command Handler | Jalankan `cmd.*` hanya bila `sig` valid; hasil via event/unggah |
-| Telemetry | Heartbeat 30 s ±10%, status, event, antrean offline 1000 entri (idempotent) |
-| Lock Manager | Setup, overlay PIN (keyboard fisik), verifikasi PBKDF2 lokal, batas percobaan, laporan `pin_fail`/`fullscreen_exit` |
-| Clock | Offset server dari `server_time` dan titik tengah RTT; dipakai jadwal dan `X-Ts` |
+| Connection Manager ★ | WS `signage.v1`; backoff 1→60 dtk jitter 20% + jitter awal 0–15 dtk; fallback SSE/polling; mendengarkan `bye`; menutup dan membuat ulang soket tanpa menghapus identitas |
+| Auth & Signer ★ | Tanda tangan permintaan (via adaptor `KeyStore`); `classifyAuthFailure()` (§6); **verifikasi nyata** manifest/perintah; pin kunci server dari pairing |
+| Sync Engine ★ | ETag; diff aset; unduh `Range` per potongan, resume; verifikasi SHA-256 (di host); aktivasi atomik; GC setelah aktivasi + 24 jam; satu item gagal tidak menggagalkan manifest |
+| Asset Cache ★ | Lewat `StorageAdapter` (sistem berkas), bukan IndexedDB |
+| Scheduler | Jam terkoreksi; RRULE; berjalan tanpa server |
+| Renderer ★ | Per tipe; **lewati item rusak ≤ 2 dtk**; `fallback.html`; kirim `/__alive` tiap 10 dtk |
+| Command Handler | `cmd.*` hanya bila `sig` valid (verifikasi nyata); `cmd.power` (F2) |
+| Telemetry ★ | Heartbeat 30 dtk ±10%; antrean event JSONL di host (maks 1000); `error_count` nyata; screenshot nyata (host, CDP/`grim`/`import`) |
+| Lock Manager | Setup/PIN |
+| Clock ★ | Offset dari `/healthz` + `welcome`/ack; `clock_anchor` dipersist; `max(jam sistem + offset, anchor)` |
 
 ## 4. Mesin status node
-`SETUP → REGISTERED(menunggu pairing) → PAIRED → SYNCING → PLAYING` ; dari PLAYING dapat `OFFLINE` (tetap tayang), `LOCKED` (overlay PIN), `FROZEN` (cmd.freeze: hanya konten cadangan), `EMERGENCY`. `cmd.reset` → `SETUP`. `bye{revoked}` → tahan tayangan terakhir lalu minta Setup ulang sesuai kebijakan.
+`SETUP → REGISTERED → PAIRED → SYNCING → PLAYING`; dari PLAYING: `OFFLINE` (tetap tayang), `LOCKED`, `FROZEN`, `EMERGENCY`. Tambahan v2.1: `IDENTITY_UNKNOWN` (D-1: tetap memutar cache + lencana), `REVOKED` (D-2: layar netral berlogo), `DEGRADED` (memakai `fallback.html`). `cmd.reset` → `SETUP`.
 
-## 5. Penyimpanan lokal
+## 5. Penyimpanan lokal (`StateDirectory`, default `/var/lib/signage`, partisi `SIGNAGE_DATA` pada profil A)
 ```
-config/      # server_url, node_name, ca_fingerprint, proxy, ambang
-manifests/   # aktif + sebelumnya
-assets/      # <sha256>
-db/          # SQLite: antrean event, status, verifier PIN
-logs/        # berputar 50 MB
+identity.json(+.bak)   # device_id, token, JWK publik, kunci publik server (pin); 0600; privat di keys/
+keys/device.key        # 0600
+state/kv.json(+.bak)   # player_config, active_manifest ref, clock_anchor
+manifests/             # aktif + sebelumnya
+media/<sha256>         # aset terverifikasi;  media/.parts/<sha256>.part (+ .offset)
+events/queue.jsonl     # antrean event offline (maks 1000)
+logs/                  # berputar 50 MB
+run/running.lock       # penanda boot bersih
 ```
-Kunci perangkat dan rahasia di keystore OS, bukan di berkas biasa.
+Semua penulisan: `.tmp` → `fsync` → `rename`; muat: berkas utama → `.bak` → (jika keduanya rusak) mulai dari Setup, bukan error diam.
 
-## 6. Keamanan
-Outbound-only; pin root CA; manifest/perintah bertanda tangan; kunci tak dapat diekspor; PIN verifier PBKDF2; kunci OS: Windows akun terbatas + Assigned Access; Linux sesi kiosk tanpa desktop + akun terbatas; Android pinning; port/USB dibatasi secara fisik; log tanpa rahasia. Konten aktif (HTML5) dari origin terpisah, iframe sandbox tanpa `allow-same-origin`.
+## 6. Menafsirkan kegagalan autentikasi
+```ts
+type AuthVerdict = 'retry_now' | 'transient' | 'revoked' | 'unknown_device';
+// body.code (kontrak §3): clock_skew→retry_now(1x); device_revoked→revoked;
+// device_not_found / 404 device_not_paired→unknown_device; lainnya/tanpa code→transient
+```
+Perilaku: kontrak §10. **Dilarang** memanggil `removeItem('player_config')`/`clearKeys()` dari jalur ini.
 
-## 7. Media dan WebView
-Desktop memakai WebView bawaan OS → perilaku codec berbeda. Strategi: rendisi H.264+AAC sebagai dasar, HEVC bila MediaCapabilities `supported && smooth && powerEfficient`; pemilihan 2160p hanya bila layar ≥3840 lebar dan decoder lancar, selain itu 1080p lalu 720p; turunkan rendisi bila frame terlewat berulang. Kebutuhan sistem: Windows WebView2 Runtime (+ ekstensi HEVC bila perlu); Linux `libwebkit2gtk-4.1`, GStreamer (good, bad, libav, vaapi), ALSA/PipeWire; macOS bawaan. Cadangan bila uji gagal: pemutar native tertanam (libmpv/GStreamer) atau Electron.
+## 7. Matriks ketahanan galat (normatif)
+| Galat | Respons | Pemulihan |
+|---|---|---|
+| Jaringan/server mati | Cache tetap tayang; backoff | Otomatis |
+| `clock_skew` | Koreksi jam, ulang 1× | Otomatis |
+| `device_not_found` (D-1) | Cache + lencana; coba tiap 60 dtk (24 jam); kunci aman | Pair ulang manual |
+| `device_revoked` (D-2) | Hentikan; layar netral; identitas disimpan | Pair ulang manual |
+| Tanda tangan manifest salah | Tolak; manifest aktif tetap; `manifest_reject` | Menunggu manifest sah |
+| Unduhan putus/daya mati | Lanjut dari `.part` | Otomatis |
+| SHA-256 tidak cocok | Hapus `.part`, ulang ≤3×, lewati item + `asset_fail` | Otomatis |
+| Aset hilang/rusak di disk | Lewati item, tandai unduh ulang | Otomatis |
+| Media gagal diputar | Lewati ≤2 dtk, `error_count++`, `render_error` | Otomatis |
+| Playlist kosong/semua gagal | `fallback.html` | Saat manifest sah |
+| Halaman beku (tanpa `/__alive` >60 dtk) / peramban mati | Restart peramban; 3× gagal → restart unit; 5× → reboot terkendali | Otomatis |
+| Host crash | systemd restart <5 dtk; peramban memuat ulang | Otomatis |
+| Disk <10% | GC; tolak unduhan baru; `disk_low` | Otomatis/operator |
+| `identity.json` rusak | `.bak`; jika tak ada → Setup | Pair ulang |
+| Jam mundur | pakai `clock_anchor` | Otomatis |
+| Update gagal start 3× | Rollback; `update_rollback` | Otomatis |
 
-## 8. Pembaruan dan provisioning
-Updater: periksa `GET /updates/{platform}/latest`; pasang hanya bila tanda tangan kunci rilis (ditanam di aplikasi) dan hash valid; rollback otomatis bila gagal start. Provisioning manual: layar Setup, argumen CLI pemasang (`--server-url --ca-fingerprint --name-prefix`), atau berkas provisioning di sebelah pemasang.
+## 8. Urutan boot target
+| T+ | Kejadian |
+|---|---|
+| 0 s | Firmware/OS; `SIGNAGE_DATA` terpasang; NTP/`fake-hwclock` |
+| 10–20 s | Autologin, sesi grafis |
+| 15–25 s | `signage-node.service` aktif; host memuat `identity.json`, menyajikan UI (tanpa menunggu jaringan; **tanpa `network-online.target`**) |
+| 20–30 s | Skrip kiosk menunggu `GET /__health` lokal lalu meluncurkan Chromium |
+| 25–40 s | Halaman memuat identitas → `startPlayer` → `active_manifest` → **konten cache tayang** |
+| +0–15 s acak | `/healthz` (jam) → WS `hello` |
+| setelah `welcome` | bandingkan versi manifest → unduh → aktivasi atomik |
+
+## 9. Keamanan
+Outbound-only ke jaringan; listener hanya loopback (DEC-005); kunci di host `0600`, bukan di JS halaman (DEC-007); tanda tangan manifest/perintah diverifikasi; pin CA (N1-10); akun sistem `signage` tanpa shell login; unit systemd dengan `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=<StateDirectory>`; Chromium dengan profil khusus di `StateDirectory`, tanpa ekstensi, `--incognito` tidak dipakai (butuh profil persisten untuk kebijakan autoplay); konten HTML5 dalam iframe sandbox tanpa `allow-same-origin`.
+
+## 10. Provisioning & pembaruan
+Provisioning: `install-autostart.sh --server-url https://IP --ca-fingerprint <sha256> [--data-partition /dev/…]` atau berkas `signage-node.json` di partisi boot. Pembaruan (F2): paket bertanda tangan kunci rilis terpisah, pemasangan atomik (symlink `current`→`releases/<ver>`), rollback otomatis bila 3× gagal start. Overlay root read-only: urutan di SDD §10.12 (aktifkan **terakhir**, setelah uji boot).

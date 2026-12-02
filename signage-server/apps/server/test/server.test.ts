@@ -37,6 +37,7 @@ describe('Signage Server End-to-End Suite', () => {
   let pollToken: string;
   let deviceToken: string;
   let serverPublicKeyPem: string;
+  let adminCookie: string;
 
   beforeAll(async () => {
     const config = loadConfig({
@@ -47,6 +48,17 @@ describe('Signage Server End-to-End Suite', () => {
     app = buildApp(config);
     await app.ready();
     serverPublicKeyPem = (app as any).keyService.getPublicKeyPem();
+
+    // Authenticate admin session for protected CMS/ops endpoints (SK0-1)
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: {
+        username: 'admin',
+        password: 'Admin123456!'
+      }
+    });
+    adminCookie = `session_id=${loginRes.cookies.find((c: any) => c.name === 'session_id')!.value}`;
   });
 
   afterAll(async () => {
@@ -69,7 +81,8 @@ describe('Signage Server End-to-End Suite', () => {
     it('GET /metrics returns memory and screen statistics', async () => {
       const res = await app.inject({
         method: 'GET',
-        url: '/metrics'
+        url: '/metrics',
+        headers: { cookie: adminCookie }
       });
       expect(res.statusCode).toBe(200);
       const json = res.json();
@@ -121,6 +134,7 @@ describe('Signage Server End-to-End Suite', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/screens',
+        headers: { cookie: `session_id=${sessionCookie}` },
         payload: {
           id: 'test-screen-lobby',
           name: 'Lobby Screen Unit Test',
@@ -169,6 +183,7 @@ describe('Signage Server End-to-End Suite', () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/screens/test-screen-lobby/pair',
+        headers: { cookie: adminCookie },
         payload: {
           code: pairingCode
         }

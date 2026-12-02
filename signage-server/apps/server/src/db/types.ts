@@ -17,6 +17,7 @@ export interface User {
   role: UserRole;
   name?: string;
   email?: string;
+  allowed_groups?: string[];
   totp_secret?: string | null;
   totp_enabled: boolean;
   created_at: number;
@@ -107,6 +108,7 @@ export interface MediaItem {
   sha256: string;
   path: string;
   thumbnail_path?: string | null;
+  uploaded_by?: string | null;
   meta: Record<string, any>;
   created_at: number;
 }

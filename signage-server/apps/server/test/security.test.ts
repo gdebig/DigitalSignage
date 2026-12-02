@@ -1,0 +1,519 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildApp } from '../src/app.js';
+import { loadConfig } from '../src/config/index.js';
+
+/**
+ * SEC-T01 — Matriks Akses Otomatis (SV-01 Default-Tolak + SV-02 RBAC + Izin Grup)
+ * Referensi: docs/SECURITY.md §3.1 & §5, docs/IMPLEMENTATION_PLAN.md SK0-1.
+ */
+describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () => {
+  let app: FastifyInstance;
+  let tempDir: string;
+
+  let adminCookie: string;
+  let contributorCookie: string;
+  let userCookie: string;
+
+  const ALLOWED_GROUP_ID = 'group-sec-allowed';
+  const DENIED_GROUP_ID = 'group-sec-denied';
+  const ALLOWED_SCREEN_ID = 'screen-sec-allowed';
+  const DENIED_SCREEN_ID = 'screen-sec-denied';
+  const PLAYLIST_ID = 'playlist-sec-1';
+  let ownMediaId: string;
+  let otherMediaId: string;
+  let contributorId: string;
+  let observerId: string;
+
+  beforeAll(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'signage-sec-t01-'));
+    const config = loadConfig({
+      PORT: '0',
+      NODE_ENV: 'test',
+      STORAGE_DIR: tempDir,
+      COOKIE_SECRET: 'sec-t01-test-secret-at-least-32-chars-long'
+    });
+    app = buildApp(config);
+    await app.ready();
+
+    const db = (app as any).db;
+    const authService = (app as any).authService;
+    const mediaService = (app as any).mediaService;
+
+    // Seed two groups
+    db.saveGroup({
+      id: ALLOWED_GROUP_ID,
+      name: 'Allowed Group',
+      description: 'Group permitted for contributor & observer',
+      playlist_id: null,
+      created_at: Date.now()
+    });
+    db.saveGroup({
+      id: DENIED_GROUP_ID,
+      name: 'Denied Group',
+      description: 'Group restricted to admin only',
+      playlist_id: null,
+      created_at: Date.now()
+    });
+
+    // Seed two screens (one in each group, both paired with dummy device_ids for command testing)
+    db.saveScreen({
+      id: ALLOWED_SCREEN_ID,
+      name: 'Allowed Screen',
+      group_id: ALLOWED_GROUP_ID,
+      group_key: 'allowed',
+      playlist_id: null,
+      orientation: 'landscape',
+      timezone: 'Asia/Jakarta',
+      critical: false,
+      device_id: 'dev-sec-allowed',
+      status: 'offline',
+      created_at: Date.now()
+    });
+    db.saveScreen({
+      id: DENIED_SCREEN_ID,
+      name: 'Denied Screen',
+      group_id: DENIED_GROUP_ID,
+      group_key: 'denied',
+      playlist_id: null,
+      orientation: 'landscape',
+      timezone: 'Asia/Jakarta',
+      critical: false,
+      device_id: 'dev-sec-denied',
+      status: 'offline',
+      created_at: Date.now()
+    });
+
+    // Seed playlist
+    db.savePlaylist({
+      id: PLAYLIST_ID,
+      name: 'Security Test Playlist',
+      description: '',
+      items: [],
+      created_at: Date.now(),
+      updated_at: Date.now()
+    });
+
+    // Seed contributor & observer users with allowed_groups = [ALLOWED_GROUP_ID]
+    contributorId = 'usr-sec-contributor';
+    db.saveUser({
+      id: contributorId,
+      username: 'sec_contributor',
+      password_hash: authService.hashPassword('ContribPass123!'),
+      role: 'contributor',
+      name: 'Security Contributor',
+      allowed_groups: [ALLOWED_GROUP_ID],
+      totp_enabled: false,
+      created_at: Date.now()
+    });
+
+    observerId = 'usr-sec-user';
+    db.saveUser({
+      id: observerId,
+      username: 'sec_user',
+      password_hash: authService.hashPassword('ObserverPass123!'),
+      role: 'user',
+      name: 'Security Observer',
+      allowed_groups: [ALLOWED_GROUP_ID],
+      totp_enabled: false,
+      created_at: Date.now()
+    });
+
+    // Seed media items (one owned by contributor, one owned by admin)
+    const ownMedia = mediaService.saveUploadedBuffer('own.mp4', Buffer.from('own-media'), 'video/mp4', contributorId);
+    ownMediaId = ownMedia.id;
+    const otherMedia = mediaService.saveUploadedBuffer('other.mp4', Buffer.from('other-media'), 'video/mp4', 'usr-admin-01');
+    otherMediaId = otherMedia.id;
+
+    // Seed audit entries for admin & observer
+    db.saveAudit({
+      id: 'aud-admin-1',
+      user_id: 'usr-admin-01',
+      action: 'admin_action',
+      target_type: 'system',
+      target_id: 'sys',
+      details: {},
+      ts: Date.now()
+    });
+    db.saveAudit({
+      id: 'aud-user-1',
+      user_id: observerId,
+      action: 'user_login',
+      target_type: 'user',
+      target_id: observerId,
+      details: {},
+      ts: Date.now()
+    });
+
+    // Login all three roles
+    const login = async (username: string, password: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { username, password }
+      });
+      expect(res.statusCode).toBe(200);
+      const cookie = res.cookies.find((c: any) => c.name === 'session_id');
+      expect(cookie).toBeDefined();
+      return `session_id=${cookie!.value}`;
+    };
+
+    adminCookie = await login('admin', 'Admin123456!');
+    contributorCookie = await login('sec_contributor', 'ContribPass123!');
+    userCookie = await login('sec_user', 'ObserverPass123!');
+  });
+
+  afterAll(async () => {
+    (app as any).realtimeService.close();
+    await app.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  describe('1. Route Registry Completeness & Default-Deny Unregistered Routes (SV-01)', () => {
+    it('registers EVERY route in app.ts inside routeAccess policy table', () => {
+      const assertFn = (app as any).assertAllRoutesRegistered;
+      expect(typeof assertFn).toBe('function');
+      expect(() => assertFn()).not.toThrow();
+    });
+
+    it('fails validation AND blocks unregistered routes with 403 even for Admin', async () => {
+      const testConfig = loadConfig({
+        PORT: '0',
+        NODE_ENV: 'test',
+        STORAGE_DIR: mkdtempSync(join(tmpdir(), 'signage-sec-unreg-')),
+        COOKIE_SECRET: 'sec-t01-unreg-secret-at-least-32-chars'
+      });
+      const testApp = buildApp(testConfig);
+      // Deliberately register an unlisted route
+      testApp.get('/api/v1/secret-unregistered-route', async () => ({ leaked: true }));
+      await testApp.ready();
+
+      try {
+        // 1. Registry check MUST fail (build/CI gate)
+        const assertFn = (testApp as any).assertAllRoutesRegistered;
+        expect(typeof assertFn).toBe('function');
+        expect(() => assertFn()).toThrow(/secret-unregistered-route/);
+
+        // 2. Runtime onRequest hook MUST deny with 403 even when authenticated as Admin
+        const loginRes = await testApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: { username: 'admin', password: 'Admin123456!' }
+        });
+        const cookie = `session_id=${loginRes.cookies.find((c: any) => c.name === 'session_id')!.value}`;
+
+        const resAnon = await testApp.inject({ method: 'GET', url: '/api/v1/secret-unregistered-route' });
+        expect(resAnon.statusCode).toBe(403);
+
+        const resAdmin = await testApp.inject({
+          method: 'GET',
+          url: '/api/v1/secret-unregistered-route',
+          headers: { cookie }
+        });
+        expect(resAdmin.statusCode).toBe(403);
+      } finally {
+        (testApp as any).realtimeService.close();
+        await testApp.close();
+      }
+    });
+  });
+
+  describe('2. Unauthenticated Access: All Non-Public Routes Return 401 (SV-01)', () => {
+    const protectedCmsRoutes: Array<{ method: 'GET' | 'POST' | 'PUT' | 'DELETE'; url: string; payload?: any }> = [
+      { method: 'GET', url: '/metrics' },
+      { method: 'GET', url: '/api/v1/auth/me' },
+      { method: 'PUT', url: '/api/v1/auth/profile', payload: { name: 'Hacker' } },
+      { method: 'POST', url: '/api/v1/auth/logout' },
+      { method: 'GET', url: '/api/v1/users' },
+      { method: 'POST', url: '/api/v1/users', payload: { username: 'x', password: 'password123' } },
+      { method: 'PUT', url: '/api/v1/users/usr-admin-01', payload: { name: 'x' } },
+      { method: 'DELETE', url: '/api/v1/users/usr-admin-01' },
+      { method: 'POST', url: '/api/v1/users/usr-admin-01/reset-password', payload: { new_password: 'password123' } },
+      { method: 'GET', url: '/api/v1/screens' },
+      { method: 'POST', url: '/api/v1/screens', payload: { name: 'Rogue Screen' } },
+      { method: 'GET', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}` },
+      { method: 'GET', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/screenshot` },
+      { method: 'PUT', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}`, payload: { name: 'Hacked' } },
+      { method: 'DELETE', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}` },
+      { method: 'POST', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/pair`, payload: { code: 'AAAAAA' } },
+      { method: 'POST', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/unpair` },
+      { method: 'POST', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/commands`, payload: { cmd: 'cmd.reload' } },
+      { method: 'GET', url: '/api/v1/groups' },
+      { method: 'POST', url: '/api/v1/groups', payload: { name: 'Rogue Group' } },
+      { method: 'GET', url: `/api/v1/groups/${ALLOWED_GROUP_ID}` },
+      { method: 'PUT', url: `/api/v1/groups/${ALLOWED_GROUP_ID}`, payload: { name: 'Hacked' } },
+      { method: 'DELETE', url: `/api/v1/groups/${ALLOWED_GROUP_ID}` },
+      { method: 'POST', url: `/api/v1/groups/${ALLOWED_GROUP_ID}/reload` },
+      { method: 'GET', url: '/api/v1/playlists' },
+      { method: 'POST', url: '/api/v1/playlists', payload: { name: 'Rogue PL' } },
+      { method: 'GET', url: `/api/v1/playlists/${PLAYLIST_ID}` },
+      { method: 'PUT', url: `/api/v1/playlists/${PLAYLIST_ID}`, payload: { name: 'Hacked PL' } },
+      { method: 'DELETE', url: `/api/v1/playlists/${PLAYLIST_ID}` },
+      { method: 'GET', url: '/api/v1/media' },
+      { method: 'POST', url: '/api/v1/media/upload' },
+      { method: 'DELETE', url: '/api/v1/media/any-id' },
+      { method: 'GET', url: '/api/v1/audit' },
+      { method: 'GET', url: '/api/v1/audit/me' },
+      { method: 'GET', url: '/api/v1/proofofplay' }
+    ];
+
+    for (const route of protectedCmsRoutes) {
+      it(`rejects unauthenticated ${route.method} ${route.url} with 401`, async () => {
+        const res = await app.inject({
+          method: route.method,
+          url: route.url,
+          payload: route.payload
+        });
+        expect(res.statusCode).toBe(401);
+      });
+    }
+
+    const deviceRoutes: Array<{ method: 'GET' | 'POST'; url: string }> = [
+      { method: 'GET', url: '/api/v1/player/manifest' },
+      { method: 'GET', url: '/api/v1/player/assets/nonexistent' },
+      { method: 'POST', url: '/api/v1/player/status' },
+      { method: 'POST', url: '/api/v1/player/events' },
+      { method: 'POST', url: '/api/v1/player/uploads' },
+      { method: 'GET', url: '/api/v1/player/check' }
+    ];
+
+    for (const route of deviceRoutes) {
+      it(`rejects unsigned device ${route.method} ${route.url} with 401`, async () => {
+        const res = await app.inject({ method: route.method, url: route.url });
+        expect(res.statusCode).toBe(401);
+      });
+    }
+
+    it('allows only explicitly public routes without session', async () => {
+      const publicChecks = [
+        '/healthz',
+        '/api/v1/config/fingerprint',
+        '/api/v1/auth/captcha',
+        '/',
+        '/updates/linux-x86_64/latest'
+      ];
+      for (const url of publicChecks) {
+        const res = await app.inject({ method: 'GET', url });
+        expect(res.statusCode).not.toBe(401);
+        expect(res.statusCode).not.toBe(403);
+      }
+    });
+  });
+
+  describe('3. RBAC Matrix: User (Observer) Role (SV-02)', () => {
+    it('allows reading screens/groups ONLY within allowed_groups and own audit', async () => {
+      const screensRes = await app.inject({ method: 'GET', url: '/api/v1/screens', headers: { cookie: userCookie } });
+      expect(screensRes.statusCode).toBe(200);
+      const screens = screensRes.json();
+      expect(screens.some((s: any) => s.id === ALLOWED_SCREEN_ID)).toBe(true);
+      expect(screens.some((s: any) => s.id === DENIED_SCREEN_ID)).toBe(false);
+
+      const allowedScreenRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/screens/${ALLOWED_SCREEN_ID}`,
+        headers: { cookie: userCookie }
+      });
+      expect(allowedScreenRes.statusCode).toBe(200);
+
+      const deniedScreenRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/screens/${DENIED_SCREEN_ID}`,
+        headers: { cookie: userCookie }
+      });
+      expect(deniedScreenRes.statusCode).toBe(403);
+
+      const allowedScreenshotRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/screenshot`,
+        headers: { cookie: userCookie }
+      });
+      expect(allowedScreenshotRes.statusCode).toBe(200);
+
+      const deniedScreenshotRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/screens/${DENIED_SCREEN_ID}/screenshot`,
+        headers: { cookie: userCookie }
+      });
+      expect(deniedScreenshotRes.statusCode).toBe(403);
+
+      const ownAuditRes = await app.inject({ method: 'GET', url: '/api/v1/audit/me', headers: { cookie: userCookie } });
+      expect(ownAuditRes.statusCode).toBe(200);
+      const ownAudit = ownAuditRes.json();
+      expect(ownAudit.every((a: any) => a.user_id === observerId)).toBe(true);
+    });
+
+    it('forbids User from full audit, /metrics, users, and ALL mutations/commands', async () => {
+      const forbiddenForUser: Array<{ method: 'GET' | 'POST' | 'PUT' | 'DELETE'; url: string; payload?: any }> = [
+        { method: 'GET', url: '/metrics' },
+        { method: 'GET', url: '/api/v1/audit' },
+        { method: 'GET', url: '/api/v1/users' },
+        { method: 'POST', url: '/api/v1/screens', payload: { name: 'X' } },
+        { method: 'PUT', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}`, payload: { name: 'X' } },
+        { method: 'DELETE', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}` },
+        { method: 'POST', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/pair`, payload: { code: '123456' } },
+        { method: 'POST', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/unpair` },
+        { method: 'POST', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/commands`, payload: { cmd: 'cmd.reload' } },
+        { method: 'POST', url: '/api/v1/groups', payload: { name: 'X' } },
+        { method: 'PUT', url: `/api/v1/groups/${ALLOWED_GROUP_ID}`, payload: { name: 'X' } },
+        { method: 'DELETE', url: `/api/v1/groups/${ALLOWED_GROUP_ID}` },
+        { method: 'POST', url: `/api/v1/groups/${ALLOWED_GROUP_ID}/reload` },
+        { method: 'POST', url: '/api/v1/playlists', payload: { name: 'X' } },
+        { method: 'PUT', url: `/api/v1/playlists/${PLAYLIST_ID}`, payload: { name: 'X' } },
+        { method: 'DELETE', url: `/api/v1/playlists/${PLAYLIST_ID}` },
+        { method: 'POST', url: '/api/v1/media/upload' },
+        { method: 'DELETE', url: `/api/v1/media/${ownMediaId}` }
+      ];
+
+      for (const req of forbiddenForUser) {
+        const res = await app.inject({
+          method: req.method,
+          url: req.url,
+          headers: { cookie: userCookie },
+          payload: req.payload
+        });
+        expect(res.statusCode).toBe(403);
+      }
+    });
+  });
+
+  describe('4. RBAC Matrix: Contributor Role + Group Scope + Media Ownership + Light vs Impactful Commands (SV-02)', () => {
+    it('allows Contributor to publish/update & run light commands ONLY on allowed group', async () => {
+      const putAllowedScreen = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/screens/${ALLOWED_SCREEN_ID}`,
+        headers: { cookie: contributorCookie },
+        payload: { playlist_id: PLAYLIST_ID }
+      });
+      expect(putAllowedScreen.statusCode).toBe(200);
+
+      const putAllowedGroup = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/groups/${ALLOWED_GROUP_ID}`,
+        headers: { cookie: contributorCookie },
+        payload: { playlist_id: PLAYLIST_ID }
+      });
+      expect(putAllowedGroup.statusCode).toBe(200);
+
+      const reloadAllowedGroup = await app.inject({
+        method: 'POST',
+        url: `/api/v1/groups/${ALLOWED_GROUP_ID}/reload`,
+        headers: { cookie: contributorCookie }
+      });
+      expect(reloadAllowedGroup.statusCode).toBe(200);
+
+      for (const lightCmd of ['cmd.reload', 'cmd.screenshot', 'cmd.check']) {
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/commands`,
+          headers: { cookie: contributorCookie },
+          payload: { cmd: lightCmd }
+        });
+        expect(res.statusCode).toBe(200);
+      }
+    });
+
+    it('forbids Contributor from accessing/mutating screens or groups OUTSIDE allowed_groups', async () => {
+      const deniedChecks: Array<{ method: 'GET' | 'PUT' | 'POST'; url: string; payload?: any }> = [
+        { method: 'GET', url: `/api/v1/screens/${DENIED_SCREEN_ID}` },
+        { method: 'PUT', url: `/api/v1/screens/${DENIED_SCREEN_ID}`, payload: { playlist_id: PLAYLIST_ID } },
+        { method: 'POST', url: `/api/v1/screens/${DENIED_SCREEN_ID}/commands`, payload: { cmd: 'cmd.reload' } },
+        { method: 'GET', url: `/api/v1/groups/${DENIED_GROUP_ID}` },
+        { method: 'PUT', url: `/api/v1/groups/${DENIED_GROUP_ID}`, payload: { playlist_id: PLAYLIST_ID } },
+        { method: 'POST', url: `/api/v1/groups/${DENIED_GROUP_ID}/reload` }
+      ];
+
+      for (const req of deniedChecks) {
+        const res = await app.inject({
+          method: req.method,
+          url: req.url,
+          headers: { cookie: contributorCookie },
+          payload: req.payload
+        });
+        expect(res.statusCode).toBe(403);
+      }
+    });
+
+    it('forbids Contributor from impactful commands, pair/unpair, deleting screens/groups, /users, /audit, /metrics', async () => {
+      for (const impactfulCmd of ['cmd.reset', 'cmd.migrate', 'cmd.reboot', 'cmd.token.rotate', 'cmd.freeze']) {
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/commands`,
+          headers: { cookie: contributorCookie },
+          payload: { cmd: impactfulCmd }
+        });
+        expect(res.statusCode).toBe(403);
+      }
+
+      const adminOnlyChecks: Array<{ method: 'GET' | 'POST' | 'DELETE'; url: string; payload?: any }> = [
+        { method: 'GET', url: '/metrics' },
+        { method: 'GET', url: '/api/v1/audit' },
+        { method: 'GET', url: '/api/v1/users' },
+        { method: 'POST', url: '/api/v1/screens', payload: { name: 'New' } },
+        { method: 'DELETE', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}` },
+        { method: 'POST', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/pair`, payload: { code: '123456' } },
+        { method: 'POST', url: `/api/v1/screens/${ALLOWED_SCREEN_ID}/unpair` },
+        { method: 'POST', url: '/api/v1/groups', payload: { name: 'New Group' } },
+        { method: 'DELETE', url: `/api/v1/groups/${ALLOWED_GROUP_ID}` }
+      ];
+
+      for (const req of adminOnlyChecks) {
+        const res = await app.inject({
+          method: req.method,
+          url: req.url,
+          headers: { cookie: contributorCookie },
+          payload: req.payload
+        });
+        expect(res.statusCode).toBe(403);
+      }
+    });
+
+    it('enforces media deletion ownership for Contributor (own=200, others=403)', async () => {
+      const delOther = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/media/${otherMediaId}`,
+        headers: { cookie: contributorCookie }
+      });
+      expect(delOther.statusCode).toBe(403);
+
+      const delOwn = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/media/${ownMediaId}`,
+        headers: { cookie: contributorCookie }
+      });
+      expect(delOwn.statusCode).toBe(200);
+    });
+  });
+
+  describe('5. RBAC Matrix: Admin Role (SV-02)', () => {
+    it('allows Admin full access to metrics, full audit, users, all groups, impactful commands, and deleting any media', async () => {
+      const metricsRes = await app.inject({ method: 'GET', url: '/metrics', headers: { cookie: adminCookie } });
+      expect(metricsRes.statusCode).toBe(200);
+
+      const auditRes = await app.inject({ method: 'GET', url: '/api/v1/audit', headers: { cookie: adminCookie } });
+      expect(auditRes.statusCode).toBe(200);
+      expect(auditRes.json().length).toBeGreaterThanOrEqual(2);
+
+      const screensRes = await app.inject({ method: 'GET', url: '/api/v1/screens', headers: { cookie: adminCookie } });
+      expect(screensRes.statusCode).toBe(200);
+      expect(screensRes.json().some((s: any) => s.id === DENIED_SCREEN_ID)).toBe(true);
+
+      const resetCmdRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/screens/${DENIED_SCREEN_ID}/commands`,
+        headers: { cookie: adminCookie },
+        payload: { cmd: 'cmd.reset' }
+      });
+      expect(resetCmdRes.statusCode).toBe(200);
+
+      const delMediaRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/media/${otherMediaId}`,
+        headers: { cookie: adminCookie }
+      });
+      expect(delMediaRes.statusCode).toBe(200);
+    });
+  });
+});

@@ -1,0 +1,16 @@
+# OPEN_QUESTIONS — signage-server
+
+Format: `- [ ] Q-nn (tanggal) pertanyaan — dampak — usulan`.
+
+- [ ] Q-01 (2026-12-01) Satuan `hello.ts` (detik atau ms) — validasi toleransi (S0-5) — periksa `HelloPayload` di `packages/protocol` dan klien node; samakan dengan `X-Ts` (detik).
+- [ ] Q-02 (2026-12-01) Apakah `db/schema.sql` selaras dengan `db/types.ts`? — S1-2 — bandingkan sebelum membuat migrasi 0001.
+- [ ] Q-03 (2026-12-01) Rute CMS/admin di `app.ts` (auth, users, groups, playlists, darurat/persetujuan/freeze) belum diaudit — periksa pemeriksaan role, CSRF, TOTP, Argon2id (aturan #5).
+- [ ] Q-04 (2026-12-01) Apakah `updates/service.ts` sudah memverifikasi/menyajikan tanda tangan minisign? — S2-2.
+- [ ] Q-05 (2026-12-01) Mode instalasi yang dipakai: Compose, bare-metal, atau keduanya? — S1-6 — jika bare-metal utama, utamakan unit systemd + Caddy native.
+- [ ] Q-06 (2026-12-01) Jumlah layar target 12 bulan ke depan? — menentukan kapan wajib PostgreSQL (keputusan: > ±20).
+- [ ] Q-07 (2026-12-02) `POST /api/v1/auth/register` masih ada hingga tugas `SK0-4` (penghapusan pendaftaran mandiri, SF-04/SV-03). — dampak: sementara didaftarkan `public` di `ROUTE_ACCESS` pada `SK0-1` agar cakupan tetap satu tugas per PR dan uji lama `server.test.ts` tetap valid — usulan: hapus rute dan entri `ROUTE_ACCESS`-nya di `SK0-4` bersama uji `SEC-T07`.
+- [ ] Q-08 (2026-12-02) Pembagian endpoint audit penuh vs audit sendiri (SV-02). — dampak: SV-02 menetapkan "Baca audit penuh" hanya Admin, sedangkan "audit sendiri" untuk semua peran; saat ini hanya ada `GET /api/v1/audit` — usulan: pada `SK0-1`, `GET /api/v1/audit` ditetapkan `session:admin` dan ditambahkan `GET /api/v1/audit/me` (`session:user`, hanya entri `user_id === authUser.id`); konfirmasi apakah UI CMS perlu diarahkan ke `/api/v1/audit/me` untuk non-admin.
+- [ ] Q-09 (2026-12-02) Izin peran untuk `POST /api/v1/screens` dan `POST /api/v1/groups`. — dampak: tabel SV-02 hanya merinci hapus layar/grup (Admin) dan publikasi pada grup izin (Kontributor), tidak menyebut pembuatan layar/grup baru — usulan: ditetapkan `session:admin` (prinsip hak akses minimum/fail-closed); konfirmasi bila Kontributor diizinkan membuat layar pada grup miliknya.
+- [ ] Q-10 (2026-12-02) Kelas akses `GET /api/v1/auth/me`. — dampak: tidak tercantum di daftar `public` SV-01; jika `session:user`, tanpa sesi mengembalikan `401` (CMS `App.tsx` sudah menangani penolakan pada blok `catch`) — usulan: pertahankan `session:user` agar aturan "tanpa sesi semua rute non-public → 401" konsisten 100%.
+- [ ] Q-11 (2026-12-02) Batasan izin grup pada CRUD `Playlist` (`POST/PUT/DELETE /api/v1/playlists*`). — dampak: entitas `Playlist` belum memiliki kolom `group_id` atau `created_by` sehingga otorisasi per grup belum dapat diterapkan pada playlist — usulan: pada `SK0-1` dibatasi peran `session:contributor`; tambah kepemilikan/grup pada playlist di `S1-2` bila diperlukan.
+- [ ] Q-12 (2026-12-02) Tooling `pnpm lint`: `eslint` belum ada di `devDependencies` sehingga `pnpm lint` jatuh ke binary sistem `/usr/bin/eslint` v6.4.0 tanpa konfigurasi TS. — dampak: `pnpm lint` gagal tanpa konfigurasi — usulan: buat ADR untuk memasang ESLint 9 flat config + `typescript-eslint` atau pertahankan skrip linter statis internal (`scripts/lint.mjs`) tanpa dependensi eksternal tambahan.

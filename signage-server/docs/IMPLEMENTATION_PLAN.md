@@ -1,64 +1,95 @@
-# Implementation Plan & Task List — signage-server
+# IMPLEMENTATION_PLAN — signage-server
 
-Kerjakan berurutan. Tiap tugas = satu PR kecil dengan uji. Tandai `[x]` saat selesai (uji lulus). Rujukan SDD dalam kurung.
-Prasyarat lintas-repo: `packages/protocol` dan `PROTOCOL_CONTRACT.md` dibuat pada M0 dan dipakai node.
+Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = satu PR/commit. Tandai `[x]` bila "Selesai bila" terpenuhi dan `pnpm lint && pnpm typecheck && pnpm test && pnpm test:contract` hijau. Rujukan temuan (S-xx) di SDD v2.1.0 §11. Semua perubahan kontrak bersifat aditif dan **kompatibel mundur** dengan node lama.
 
-## M0 — Fondasi (1)
-- [x] S0.1 Monorepo pnpm, TS strict, ESLint, Prettier, Vitest, CI lokal (`pnpm lint typecheck test`).
-- [x] S0.2 `deploy/compose.yaml`: proxy (Caddy internal CA, IP SAN), app, worker, db; jaringan edge/core/egress-terbatas; healthcheck. (2, 4.3)
-- [x] S0.3 `config` (.env zod) + `constants.ts` dari kontrak §2.
-- [x] S0.4 `packages/protocol`: tipe + JSON Schema: amplop WS, pesan, capabilities, manifest, policy, pin_verifier, updates. Uji skema dengan contoh dari kontrak.
-- [x] S0.5 DB: migrasi awal (tabel inti §4 ARCHITECTURE), pg-boss, LISTEN/NOTIFY helper.
-- [x] S0.6 `/healthz`, `/metrics`, log JSON, header keamanan.
+---
 
-## M1 — Identitas dan akses (2)
-- [x] S1.1 Login Argon2id, sesi cookie, CSRF, rate limit/lockout. (6.1, 6.3)
-- [x] S1.2 TOTP (wajib Admin), pemulihan oleh Admin.
-- [x] S1.3 RBAC 3 peran + izin per grup layar; middleware; audit log semua mutasi.
-- [x] S1.4 CRUD pengguna/peran oleh Admin (buat akun, reset sandi), akun Admin awal lewat skrip.
+## Fase K — Keamanan (rincian: `SECURITY.md`, `SECURITY_PROTOCOL.md`)
 
-## M2 — Node protocol inti (3, 5.2) ← prioritas kompatibilitas
-- [x] S2.1 `device-auth`: verifikasi ECDSA P-256 (P1363) + nonce + ±5 menit; header respons `X-Server-Time`.
-- [x] S2.2 `pairing`: register, long-poll, pair (kode/QR), pencabutan token. (3.5)
-- [x] S2.3 `keys`: kunci penandatangan ES256 terenkripsi, kanonikalisasi RFC 8785, rotasi `keys`. (5.4)
-- [x] S2.4 `manifest`: builder (item sederhana dulu), ETag/304, simpan, NOTIFY.
-- [x] S2.5 `realtime`: WS `/ws/player` (`hello` ≤5 s, welcome, ping 25 s), heartbeat+ack, deteksi offline 90 s. (3.3, 3.4)
-- [x] S2.6 SSE `/events` + POST status/events (Idempotency-Key) + polling manifest. (3.1)
-- [x] S2.7 Layanan aset Range/ETag dengan cek token perangkat. (3.1)
-- [x] S2.8 **Gerbang kompatibilitas**: `pnpm test:contract` lulus terhadap fixture kontrak dan node simulator (lihat TESTING.md §4).
+> **Fase K0 dikerjakan PERTAMA**, sebelum S0-* dan sebelum server dijangkau pihak selain pengembang. Temuan SF-01..SF-03 memungkinkan siapa pun di LAN mengelola/menghapus konten, mengirim perintah ke layar, dan berpotensi membaca kunci penandatangan.
 
-## M3 — Media dan konten (SRV-05..08)
-- [x] S3.1 Unggah tus, SHA-256, tipe isi, clamscan on-demand, thumbnail.
-- [x] S3.2 Deteksi kompatibilitas codec; job transcode FFmpeg (konkurensi 1, nice) ke H.264+AAC bila perlu; HEVC apa adanya; jaga trek audio.
-- [x] S3.3 Pemilihan rendisi dari `capabilities`; URL aset di manifest.
-- [x] S3.4 Tipe lain: animasi, HTML5 sandbox (origin terpisah), web Live/Snapshot (Playwright, anti-SSRF), YouTube, HLS, widget, dokumen→gambar.
+### K0 — Penutupan celah kritis
+- [x] **SK0-1 Default-tolak + RBAC** (SF-01, SV-01/02): hook `onRequest` global; tabel `routeAccess` (`public|device|session:<peran>`); pemeriksaan peran + izin grup; uji build yang gagal bila ada rute tak terdaftar. Selesai bila: SEC-T01 (matriks rute × peran) hijau; tanpa sesi semua rute non-public → 401.
+  - **Rencana singkat SK0-1 (2026-12-02):**
+    1. Buat modul `apps/server/src/security/route-access.ts` berisi tabel `ROUTE_ACCESS` (`public | device | session:user | session:contributor | session:admin`), hook `onRoute` (mencatat seluruh rute terdaftar), validator `assertAllRoutesRegistered()` (gagal uji/build bila ada rute belum terdaftar), hook global `onRequest` (default-tolak `403` untuk rute tak terdaftar, `401` tanpa sesi pada rute `session:*`, `403` bila peran tidak mencukupi), serta helper otorisasi grup (`canAccessGroup`), perintah ringan vs berdampak (`isAdminOnlyCommand`), dan kepemilikan media (`canDeleteMedia`).
+    2. Perluas `User` (`allowed_groups?: string[]`) dan `MediaItem` (`uploaded_by?: string | null`) pada `apps/server/src/db/types.ts` serta simpan `uploaded_by` pada `media/service.ts` dan `allowed_groups` pada CRUD pengguna (`/api/v1/users*`).
+    3. Integrasikan hook global pada `apps/server/src/app.ts`, tegakkan penyaringan/otorisasi per grup pada rute layar/grup/perintah/proof-of-play, kepemilikan hapus media bagi kontributor, batasi perintah berdampak hanya Admin, pisahkan audit penuh (`GET /api/v1/audit` → Admin) dan audit sendiri (`GET /api/v1/audit/me` → semua peran terotentikasi).
+    4. Tulis uji `SEC-T01` (`apps/server/test/security.test.ts`, skrip `pnpm test:security`) lebih dulu agar terbukti gagal sebelum kode ditulis: matriks lengkap rute × `{tanpa sesi, user, contributor, admin}`, pengujian izin grup, pengujian perintah berdampak vs ringan, kepemilikan hapus media, serta verifikasi rute tak terdaftar → `403` dan gagal validasi registrasi.
+    5. Perbarui pengujian integrasi lama (`apps/server/test/server.test.ts`) agar menyertakan sesi Admin pada rute CMS/metrics yang kini terlindungi, tambahkan pemeriksaan validasi rute ke alur build/lint, lalu jalankan `lint`, `typecheck`, `test`, `test:contract`, dan `test:security`.
+- [ ] **SK0-2 `safeJoin` dan penyajian statis** (SF-02, SV-12): ganti `/assets/*` dengan `safeJoin` (atau serahkan ke Caddy `file_server`); terapkan `safeJoin` pada semua jalur berkas. Selesai bila: SEC-T02 hijau (termasuk `curl --path-as-is` dan `%2e%2e%2f`).
+- [ ] **SK0-3 Unggahan aman** (SF-03/11, SV-10): tipe dari magic-bytes, ekstensi dari tipe, nama asli hanya metadata ter-sanitasi, streaming ke `.part`, batas per tipe, SVG/HTML ditolak. Selesai bila: SEC-T03 hijau. *(Menyatu dengan S0-6.)*
+- [ ] **SK0-4 Hapus pendaftaran mandiri, CORS, proxy, CSRF** (SF-04..07, SV-03/06/07/08): hapus `/auth/register`; CORS dinonaktifkan; `trustProxy` daftar alamat; validasi `X-CSRF-Token` + `Origin` pada metode tak aman; cookie `__Host-session`. Selesai bila: SEC-T04..T08 hijau; CMS tetap berfungsi (uji E2E).
+- [ ] **SK0-5 Rahasia dan izin berkas** (SF-08, SV-14/15): produksi menolak start dengan nilai bawaan; `umask 077`, `data/` `0700`, `db.json` `0600`; `*_FILE` untuk rahasia. Selesai bila: SEC-T10, SEC-T11 hijau.
+- [ ] **SK0-6 Matikan umpan update dan lindungi ops** (SF-10/12, SV-17/18): `/updates/*` → 204; `/metrics` butuh Admin/internal; `/healthz` minimal. Selesai bila: uji unit — `/metrics` tanpa sesi → 401, `/updates/*` → 204, `/healthz` hanya `{status,timestamp,database}`.
 
-## M4 — Playlist dan jadwal (SRV-07)
-- [x] S4.1 Item/playlist bersarang, prioritas, target. Gunakan `packages/engine` (RRULE) bersama node.
-- [x] S4.2 Timeline preview `GET /media/{id}/timeline`.
-- [x] S4.3 Konten terpilih per layar/grup, penyaringan target dan izin, manifest lengkap (policy: volume, heartbeat_s, download_parallel, domain_allowlist, free_space_min; `pin_verifier`).
+**Gerbang K0:** SEC-T01..T11 hijau; laporan `reports/k0.md`; barulah Fase 0 (S0-*) dan penyebaran ke jaringan operasional.
 
-## M5 — Operasi dan kontrol (SRV-12..14)
-- [x] S5.1 Perintah bertanda tangan (semua `cmd.*`), antrean tertunda, hasil lewat event/unggahan `POST /player/uploads`, `cmd.migrate` dan `cmd.reset`.
-- [x] S5.2 Siaran darurat; persetujuan; change freeze; reset PIN (verifier PBKDF2 baru masuk manifest).
-- [x] S5.3 Umpan `/updates/{platform}/latest` (format Tauri) + kunci rilis terpisah.
+### K1 — Pengerasan penuh
+- [ ] **SK1-1 Autentikasi** (SF-09, SV-04/05): Argon2id + migrasi rehash; kebijakan sandi; pembatasan/penundaan eksponensial; TOTP wajib (rahasia terenkripsi, anti-replay, kode pemulihan); sesi persisten, rotasi, idle timeout, cabut-semua.
+- [ ] **SK1-2 Header, TLS, rate limit** (SV-09/26/28, SC-01/09): `@fastify/rate-limit`, CSP/HSTS dll. di aplikasi dan Caddy, TLS 1.3 pada jalur node, batas koneksi WS.
+- [ ] **SK1-3 Protokol v1.2 (jalur permintaan)** (SC-04/05/06/09/10): `X-Sig-Ver: 2` dengan **byte mentah badan** (`addContentTypeParser` menyimpan `rawBody`) + query + device id; TTL nonce 10 menit + penolakan `ts` sebelum waktu mulai server; `hello` ber-validasi; `seq`; `maxPayload`; skema `zod` ketat di semua rute node dan pesan WS; dukungan v1 dengan tanggal penghentian.
+- [ ] **SK1-4 Manifest dan perintah bertanda tangan v1.2** (SC-07/08): `screen_id`, `serial` (kolom monoton per layar), `issued_at`; amplop perintah `{command_id, device_id, issued_at, expires_at}`; antrean perintah memuat kedaluwarsa; perintah berdampak hanya Admin.
+- [ ] **SK1-5 Token dan pairing** (SC-15/17, S1-5): simpan hash token; rotasi 90 hari (`cmd.token.rotate`); pencabutan menutup WS seketika; verifikasi sidik jari di CMS; kode 8 karakter + rate limit.
+- [ ] **SK1-6 Audit tahan-ubah dan peringatan** (SV-20/21/22, SC-21): rantai hash, peran DB tanpa UPDATE/DELETE, event keamanan, peringatan, redaksi log.
+- [ ] **SK1-7 Kunci penandatangan** (SC-19): enkripsi saat istirahat, alat rotasi dengan tumpang-tindih, prosedur kompromi diuji.
+- [ ] **SK1-8 Hardening deploy** (SV-16/23..27): compose (user non-root, read-only, cap_drop, secrets, jaringan internal), unit systemd tersandbox, Caddy, backup terenkripsi + uji restore, skrip hardening host (SSH, firewall, fail2ban, unattended-upgrades).
+- [ ] **SK1-9 CI keamanan** (SV-19): `pnpm audit`, Trivy, gitleaks, SBOM CycloneDX, `pnpm test:security` (SEC-T01..T29); gagal pada High/Critical.
+**Gerbang K1:** SEC-T01..T29 hijau; `testssl.sh`, ZAP baseline, `nmap` bersih; `reports/k1.md`.
 
-## M6 — CMS web (SPA)
-- [x] S6.1 Kerangka SPA, login, MFA, navigasi per peran.
-- [x] S6.2 Layar dan grup, status, pairing (kode/QR), perintah, screenshot/log viewer.
-- [x] S6.3 Media library + unggah, playlist editor, timeline, persetujuan, darurat.
-- [x] S6.4 Pengguna/peran, audit, pengaturan retensi, peringatan layar offline, tampil fingerprint CA.
+### K2 — Lanjutan
+- [ ] **SK2-1 Umpan update bertanda tangan** (SV-18): artefak + minisign luring; metadata `min_version/channel`; aktifkan kembali `/updates/*`. Pasangan: SN2-1.
+- [ ] **SK2-2 Uji penetrasi internal + tinjauan model ancaman** (laporan `reports/pentest.md`); perbaiki temuan; ulangi tiap rilis mayor.
 
-## M7 — Data, retensi, ketahanan (SRV-18..20)
-- [x] S7.1 Proof-of-play, ringkasan harian, retensi harian, ekspor CSV, peringatan >90% jatah log.
-- [x] S7.2 `backup.sh`/`restore.sh` (pg_dump + konfigurasi), rotasi, uji restore; prosedur salinan kunci+`.env` offline.
-- [x] S7.3 Pemantauan disk/anggaran 80 GB, peringatan.
+## Fase 0 — Hotfix ketahanan (kerjakan lebih dulu; node bergantung padanya)
 
-## M8 — Penerimaan
-- [x] S8.1 Skrip instal teknisi (`install.sh`), `docs/INSTALL.md` dari SDD 7.5.
-- [x] S8.2 Uji beban 15 koneksi WS, ketahanan (matikan server/jaringan), uji keamanan (replay, tanda tangan palsu, SSRF).
-- [x] S8.3 Ukur RAM idle, latensi perintah, kapasitas 20×640 MB.
-- [x] S8.4 Jalankan uji lintas-repo dengan node nyata (TESTING.md §4) dan isi laporan verifikasi.
+- [ ] **S0-1 Kontrak v1.1 + fixture** (`docs/PROTOCOL_CONTRACT.md`, `packages/protocol`)
+  - Salin `PROTOCOL_CONTRACT.md` v1.1 (identik dengan repo node); tambah tipe `AuthErrorBody`/`AuthErrorCode`, fixture JSON per kode, skema respons `/healthz`.
+  - Selesai bila: `pnpm test:contract` memvalidasi fixture; berkas kontrak identik byte-per-byte dengan repo node (`diff` kosong).
 
-## Definisi selesai (setiap tugas)
-Kode + uji; lint/typecheck/test hijau; tidak ada rahasia di repo; dokumen/OpenAPI diperbarui; `PROTOCOL_CONTRACT.md` tidak diubah sepihak.
+- [ ] **S0-2 `db.json` atomik** (S-02; `apps/server/src/db/database.ts`, `index.ts`)
+  - Ganti `persist()` dengan penanda-kotor + `flush()` ter-debounce (500 ms) sesuai ARCHITECTURE §4.1: tmp → `fsync` → salin `.bak` → `rename` → `fsync` direktori, izin `0600`. `loadFromDisk()`: utama → `.bak` → **throw** (server menolak start dengan pesan jelas; jangan mulai kosong). Pindahkan `last_screenshot` ke `STORAGE_DIR/screenshots/<screen_id>.jpg` (tmp+rename); `Screen` menyimpan path/`last_screenshot_at`; migrasi sekali: bila `db.json` lama memuat `last_screenshot`, ekstrak ke berkas. `saveScreen` untuk heartbeat tidak memaksa tulis segera. `index.ts`: `db.flush()` pada SIGTERM/SIGINT.
+  - Selesai bila: uji — (a) simulasi crash di tengah `flush` (potong `.tmp`/`db.json`) → boot memakai `.bak` dengan data valid; (b) kedua berkas rusak → proses keluar dengan kode ≠ 0 dan pesan jelas; (c) 1000 `saveScreen` dalam 1 dtk → ≤ 3 tulisan; (d) `db.json` tidak memuat base64. (T-10, T-19)
+
+- [ ] **S0-3 Satu penulis state** (S-03; `worker.ts`)
+  - Hapus `new Database(...)` + penulisan di worker; hapus pemeriksa offline ganda (tetap di `RealtimeService`). Worker hanya tugas berkas (pembersihan nonce kadaluarsa dipindah ke `app`).
+  - Selesai bila: dua proses (`app`+`worker`) berjalan bersamaan dan pairing baru tidak pernah hilang (uji integrasi); `grep` tidak menemukan `new Database` di `worker.ts`.
+
+- [ ] **S0-4 Perbaikan WebSocket** (S-04; `realtime/service.ts`)
+  - `hello` menutup klien lama (`terminate`/close 4000); `close` hanya menghapus entri bila `clients.get(id)?.ws === ws`; lacak `pong` (`lastPongAt`), tutup bila > 2×`WS_PING_INTERVAL_SECONDS`; `deliverPendingCommands` mencari klien milik soket saat ini.
+  - Selesai bila: uji — node membuka soket B sebelum soket A (lama) ditutup, lalu A ditutup → `manifest.changed` dan perintah tertunda tetap tiba di B (T-22); soket tanpa pong ditutup ≤ 50 dtk.
+
+- [ ] **S0-5 Kode galat autentikasi & validasi `hello`** (S-05, S-07; `device-auth/middleware.ts`, `realtime/service.ts`)
+  - Fungsi `deny(status, code, error)` → `{error, code, server_time}`; tabel kode di kontrak §3; rute `/player/manifest`: 404 `device_not_paired`. `hello`: validasi `|now−ts|` (samakan satuan dengan `X-Ts`, lihat OPEN_QUESTIONS Q-01), catat nonce; `welcome.heartbeat_s` dari `screen.policy.heartbeat_s`.
+  - Selesai bila: uji kontrak per kode (7 kasus) lulus; `hello` dengan `ts` di luar toleransi ditolak; `hello` yang diputar ulang ditolak; klien lama (hanya membaca `error`) tetap berfungsi.
+
+- [ ] **S0-6 `Range` benar & unggahan atomik** (S-09; `media/service.ts`, `app.ts`)
+  - Parser `bytes=a-b|a-|-n`; klem `end`; 416 hanya bila `a>=size` atau `a>b`; unggahan streaming ke `<sha>.<ext>.part` → hash → `fsync` → `rename` (tanpa `writeFileSync` seluruh buffer); `ETag`/`Accept-Ranges`/`Content-Length` konsisten.
+  - Selesai bila: tabel uji Range (≥10 kasus termasuk `bytes=0-`, `bytes=-500`, `bytes=900-9999` pada berkas 1000 B) lulus; unggahan 100 MB tidak menaikkan RSS > 50 MB; pemutusan tengah-unggahan tidak meninggalkan berkas bernama hash.
+
+- [ ] **S0-7 `/healthz` & `/metrics`** (S-11, AS-25; `ops/service.ts`, `app.ts`, `Caddyfile`)
+  - `/healthz`: `{status, timestamp, uptime_s, database}`; `503` bila repository tidak sehat; tanpa auth, tanpa data layar. `/metrics`: butuh sesi admin atau hanya jaringan internal (Caddy tidak mem-proksi publik).
+  - Selesai bila: uji — mematikan repository menghasilkan 503; node-sim memperoleh offset jam dari `/healthz`.
+
+- [ ] **S0-8 Uji injeksi galat server** (`tools/fault`, `pnpm test:fault`): `kill -9` saat flush, DB rusak, dua soket, 50 klien serentak, putus jaringan. Selesai bila hijau dan `reports/fase0.md` terisi.
+
+**Gerbang Fase 0:** KS-1 (mode JSON), KS-2, KS-3, KS-5, KS-7 lulus; berpasangan dengan node N0-* lulus T-18..T-23.
+
+## Fase 1 — PostgreSQL nyata, persistensi penuh, pengerasan, deploy
+
+- [ ] **S1-1 Antarmuka `Repository`** (S-01; `src/db/repository.ts`): ekstrak antarmuka dari metode `Database` yang dipakai (`users, sessions, screens, groups, playlists, devices, pairings, media, nonces, events, proofOfPlay, audit, signingKeys, pendingCommands`); `JsonRepository` = kode S0-2; seluruh `app.ts`/service memakai antarmuka. Selesai bila: semua uji lama lulus tanpa perubahan perilaku; tidak ada import langsung `Database` konkret di service.
+- [ ] **S1-2 `PgRepository`** (AS-22): `pg` Pool, migrasi berurutan dari `schema.sql` (periksa kecocokan dengan tipe di `db/types.ts`; buat migrasi 0001 dari skema yang ada, perbaiki bila berbeda), transaksi untuk operasi multi-entitas (pairing, publish), `LISTEN/NOTIFY` opsional, skrip migrasi data `db.json` → PG (`pnpm migrate:json-to-pg`, idempoten). Selesai bila: seluruh suite uji repositori lulus identik pada Json dan Pg (uji kontrak repositori); T-17 lulus.
+- [ ] **S1-3 Persistensi penuh**: `events`, `proofOfPlay`, `sessions`, `pendingCommands`, `nonces` (TTL) di Pg; pada `JsonRepository` simpan `pendingCommands` dan `sessions` (berkas terpisah, atomik). Selesai bila: restart server tidak memutus sesi CMS (mode Pg) dan perintah antre tetap terkirim ke node yang kembali.
+- [ ] **S1-4 Kesiapan PG**: server tidak keluar bila PG belum siap; coba ulang backoff; `/healthz` 503 `database:'down'` sampai siap; node tetap diarahkan `transient`. Selesai bila: start server sebelum PG → healthy otomatis setelah PG hidup (uji compose).
+- [ ] **S1-5 Pengerasan pairing & token** (S-08): kode 8 karakter alfabet tanpa ambigu, `crypto.randomInt`; rate limit 10/menit/IP; simpan `token_hash` (SHA-256) bukan `raw_token` (migrasi: hash token lama; perangkat lama tetap valid); bandingkan constant-time. Selesai bila: uji brute force terbatas; perangkat lama tetap terautentikasi setelah migrasi.
+- [ ] **S1-6 Konfigurasi produksi & deploy** (S-11, S-12): penolakan start di produksi bila `COOKIE_SECRET`/`ADMIN_INITIAL_PASSWORD` bawaan; `ROOT_CA_FINGERPRINT` dihitung dari sertifikat Caddy (`show-ca-fingerprint.sh` dibuat) ; sandi DB dari `.env`; perbaiki duplikasi volume compose; `deploy/signage-server.service`; `install.sh` mendukung mode bare-metal; `restore.sh`. Selesai bila: `docker compose config` valid; server menolak start dengan nilai bawaan (uji); `systemctl reboot` server → layanan hidup otomatis.
+- [ ] **S1-7 SSE `/events`** (AS-29): implement (arah server→node + POST untuk node→server sesuai kontrak) atau hapus dari kontrak dan Caddyfile dengan ADR. Rekomendasi: implementasikan minimal. Selesai bila: uji node-sim jatuh ke SSE setelah 3 kegagalan WS.
+- [ ] **S1-8 CMS: status & diagnosis perangkat**: tampilkan `identity_unknown`, `revoked`, `degraded`, ruang disk, suhu, `error_count`, screenshot (dari berkas). Selesai bila: tampil pada layar uji.
+
+**Gerbang Fase 1:** KS-1..KS-7 lulus (mode Pg), T-07, T-10, T-17, T-19.
+
+## Fase 2 — Fitur piSignage
+- [ ] **S2-1 Jadwal & validitas di manifest** (S-10, AS-30): `schedule{rrule,start,end}`, `valid_from/valid_to`; hapus cadangan "semua media" (konfigurasi `manifest.fallback_all_media=false` default); uji manifest golden. Pasangan: N2-1.
+- [ ] **S2-2 Umpan update & rollback**: metadata rilis, kanal `stable/canary`, tanda tangan kunci rilis terpisah. Pasangan: N2-2.
+- [ ] **S2-3 Daya layar** (AS-31): `policy.power{windows[], tz}`, `cmd.power`, status `display.desired/actual`; UI jadwal di CMS. Pasangan: N2-3.
+- [ ] **S2-4 Provisioning**: `enrollment_token` sekali pakai/berumur; auto-pair ke grup; mDNS `_signage._tcp`. Pasangan: N1-8.
+- [ ] **S2-5 Pelaporan & peringatan**: aturan peringatan offline > X menit, `disk_low`, `watchdog_restart`, `update_rollback`.

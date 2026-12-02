@@ -1,52 +1,46 @@
-# Testing & Verification — signage-node
+# TESTING — signage-node
 
-Turunan SDD Node 10.7, 11.1, 11.2 dan 9.5. Tugas selesai hanya bila uji relevan lulus.
-
-## 1. Lapis uji
-| Lapis | Alat | Cakupan |
+## 1. Lapisan uji
+| Lapisan | Alat | Cakupan |
 |---|---|---|
-| Unit core | Vitest | engine/RRULE+zona waktu, Clock, Signer, verifikasi tanda tangan, Sync, backoff, antrean, PIN lock |
-| Unit Rust | `cargo test` | verifikator pin CA, tanda tangan P1363, storage, keystore |
-| Kontrak | JSON Schema + fixture bersama | semua pesan, manifest, header (lihat §4) |
-| Komponen | `tools/server-sim` | skenario koneksi, fallback, perintah, manifest rusak |
-| E2E | Playwright/WebDriver (desktop), Espresso (Android) | Setup→pairing→tayang |
-| Perangkat nyata | manual + skrip | codec/4K/audio, kiosk, daya mati |
+| Unit | Vitest | `clock` (anchor, jam mundur), `classifyAuthFailure`, backoff/jitter, penjadwal, penulisan atomik, `host` (media/state) |
+| Kontrak | `pnpm test:contract` | Fixture `packages/protocol` (manifest valid/invalid, badan galat, `hello`, tanda tangan P1363) — identik dengan server |
+| Integrasi | Vitest + `tools/server-sim` | Alur pairing, sync, resume, mode rusak (`--fault …`) |
+| Injeksi galat | `pnpm test:fault` (skrip bash/Node) | `kill -9`, `kill -STOP`, putus jaringan (`tc netem`/`iptables`), jam bergeser (`faketime`/`date -s`), pemotongan berkas, disk penuh (loop mount kecil) |
+| E2E perangkat | Manual terjadwal + Playwright | Profil A dan B pada perangkat nyata; hasil di `reports/` |
 
-## 2. Uji wajib per area
-**Offline-first**: matikan server saat tayang → tetap tayang; cabut jaringan 72 jam (atau jam dipercepat) → tidak ada layar kosong; setelah pulih antrean event terkirim dan manifest terbaru aktif pada pergantian entri; cold start tanpa jaringan → tayang ≤ 60 s.
-**Koneksi**: WS ok → hello valid → welcome; 3 kegagalan WS → SSE; SSE gagal → polling 30 s; WS dicoba lagi tiap 5 menit; backoff 1/2/4…60 s jitter 20%; patuhi `Retry-After`; heartbeat 30 s ±10%; heartbeat tertunda diringkas.
-**Keamanan jaringan**: sertifikat dari CA dengan fingerprint salah → ditolak; CA benar + IP SAN → diterima; sertifikat server diganti oleh CA sama → tidak terpengaruh; `cmd.migrate` ke root CA baru berhasil.
-**Tanda tangan**: manifest tanda tangan salah/kid tak dikenal → ditolak, event `manifest_reject`, manifest lama lanjut; perintah tanpa `sig` valid diabaikan; rotasi kunci via `keys` diterima.
-**Sync**: ETag 304; aset hilang/hash salah → manifest baru tidak aktif; unduhan terputus dilanjutkan (Range); ruang tidak cukup → tunda + laporkan; GC aset setelah 24 jam; aktivasi atomik (tak ada keadaan setengah).
-**Waktu**: jam perangkat salah → jadwal tetap benar berkat offset; header `X-Ts` memakai waktu terkoreksi; `clock_skew` dilaporkan.
-**Scheduler**: RRULE, prioritas, playlist bersarang, zona waktu layar, tanpa server.
-**Renderer**: tiap tipe konten; YouTube error embed → entri dilewati + event `entry_skipped`; konten butuh jaringan dilewati saat offline (Snapshot dipakai bila ada); satu decoder video aktif; memori tidak naik pada loop 24 jam.
-**Audio**: video dan YouTube bersuara otomatis tanpa gestur; volume mengikuti `policy.volume` (0, 50, 100); hanya satu sumber audio; audio keluar HDMI terdengar pada monitor; perubahan volume dari manifest berlaku tanpa restart.
-**Codec**: H.264 1080p/4K dan HEVC 4K 640 MB: MediaCapabilities melapor benar; pemilihan rendisi sesuai; penurunan rendisi saat frame terlewat; event dilaporkan.
-**Lock**: keluar fullscreen → overlay PIN; 5 salah → kunci 5 menit, backoff, event; PIN diganti di CMS berlaku setelah sinkron, termasuk offline; PIN lemah ditolak di Setup; tanpa sentuh — PIN lewat keyboard fisik.
-**Perintah**: reload, restart, screenshot (unggah), logs (unggah), check, rename, reset (kembali ke Setup), migrate, freeze; `bye{revoked}`.
-**Pembaruan**: versi baru bertanda tangan terpasang; tanda tangan/hash salah ditolak; pembaruan gagal → rollback otomatis dan tayangan tidak berhenti.
-**Crash/daya mati**: kill proses dan putus daya saat unduhan/tayang → pulih otomatis tanpa kerusakan data.
-**Provisioning**: argumen CLI dan berkas provisioning mengisi server_url/ca_fingerprint/awalan nama; Setup manual sebagai cadangan.
+## 2. Definisi selesai (per tugas)
+1. Uji baru ditulis lebih dulu dan terbukti gagal tanpa perubahan; 2. `lint`, `typecheck`, `test`, `test:contract` hijau; 3. kriteria "Selesai bila" di `IMPLEMENTATION_PLAN.md` terpenuhi dengan bukti (log/keluaran uji); 4. tidak ada uji yang dilemahkan; 5. dokumen terkait (`DECISIONS.md`, `OPEN_QUESTIONS.md`) diperbarui; 6. tidak ada rahasia di log.
 
-## 3. Matriks perangkat (SDD 11.2)
-| Platform | Konfigurasi | Wajib lulus |
-|---|---|---|
-| Windows 10 dan 11 mini PC | Tauri + WebView2 (+ekstensi HEVC bila perlu) | Semua §2 termasuk 4K H.264/HEVC + audio HDMI, Assigned Access, MSI/NSIS, updater |
-| Ubuntu 22.04 dan 24.04 mini PC | Tauri + WebKitGTK + GStreamer (libav, vaapi) | Idem; sesi kiosk, systemd, .deb dan AppImage |
-| Android 10+ (perangkat nyata yang dipakai) | Kotlin WebView | Setup, HOME launcher, pinning, overlay, baterai, boot, audio HDMI |
-| Browser | Chrome/Edge terbaru, Chromium Ubuntu | Mode cadangan: tayang, heartbeat, `/player/check`, fitur berkurang dilaporkan |
-| macOS (opsional) | Tauri + WKWebView | Setelah tahap awal |
-Pada tiap baris juga uji: pemulihan setelah daya mati, 72 jam offline, pembaruan aplikasi.
+## 3. Uji penerimaan perangkat
+T-01..T-17 didefinisikan di SDD v2.1.0 §10.11 (reboot, cabut daya, unduhan, aktivasi, tanpa jaringan, jam salah, boot massal, browser mati/beku, provisioning massal, update gagal, CEC, root read-only, PostgreSQL). Tambahan v2.1:
 
-## 4. Verifikasi kompatibilitas lintas-repo (WAJIB)
-1. Fixture kontrak dan vektor kripto identik dengan repo server (`packages/protocol/fixtures`). Implementasi TypeScript (WebCrypto), Rust (`p256`) dan Kotlin harus: (a) menghasilkan tanda tangan permintaan yang diverifikasi server, (b) memverifikasi manifest dan perintah bertanda tangan server dengan hasil yang sama.
-2. `tools/server-sim` meniru perilaku server per kontrak, termasuk mode salah; ini bukan pengganti server asli.
-3. Skenario integrasi dengan server asli (lihat TESTING.md server §4) dijalankan pada mini PC Windows dan Ubuntu serta Android: pairing, publikasi playlist campuran dengan audio HDMI, server mati/hidup, perintah, ganti PIN, rotasi kunci, `cmd.migrate`, manifest rusak.
-4. Perbedaan perilaku dicatat sebagai bug pada repo yang melanggar kontrak; kontrak diubah hanya lewat perubahan bersama di kedua repo.
+| ID | Skenario | Cara | Lulus bila | Otomasi |
+|---|---|---|---|---|
+| T-18 | Jam node +1 jam saat boot | `date -s` / `faketime`; `server-sim --fault clock_skew` | `401 clock_skew` → koreksi → ulang 1× → tersambung; identitas utuh | `test:fault` |
+| T-19 | `db.json` server terpotong lalu server start | (sisi server) pasangkan dengan node hidup | Server memuat `.bak` atau menolak start; node tidak menghapus identitas | server `test:fault` |
+| T-20 | Server start dengan DB kosong, node lama aktif | `server-sim --fault device_not_found` | Cache tayang; lencana; identitas utuh; pair ulang manual berhasil | `test:fault` |
+| T-21 | Cabut daya/`kill -9` 3× berturut-turut | Skrip + (perangkat) cabut fisik | Tiap boot tayang ≤ 60 dtk; `identity.json` valid | `test:fault` + manual |
+| T-22 | Reboot node <25 dtk saat server masih mencatat soket lama | `server-sim` tahan soket lama | `manifest.changed`/perintah tiba di soket baru | `test:fault` |
+| T-23 | 50 node menyala bersamaan | 50 klien simulasi | Koneksi tersebar ≥ 15 dtk; tanpa penolakan massal | `test:fault` |
+| T-24 | Unduhan 93 MB putus pada 60% + daya mati | `tc`/kill di tengah | Lanjut dari `.part`; SHA-256 cocok; tak ada berkas parsial disajikan | `test:fault` |
+| T-25 | Manifest dimodifikasi 1 bit | Fixture invalid | Ditolak; `manifest_reject`; manifest lama tayang | unit + kontrak |
+| T-26 | Profil Chromium dihapus | `rm -rf` profil lalu restart | Identitas/aset pulih dari host; tetap terpair | `test:fault` |
+| T-27 | Listener | `ss -ltnp` | Hanya `127.0.0.1:5174` untuk proses node | `test:fault` |
+| T-28 | Item media rusak / playlist kosong | Aset korup, manifest kosong | Dilewati ≤ 2 dtk; `fallback.html`; layar tak kosong | Playwright |
+| T-29 | Disk hampir penuh (<10%) | Loop mount kecil | GC jalan; unduhan baru ditolak; `disk_low` terkirim; tayangan tetap | `test:fault` |
+| T-30 | Kunci tak bocor | `grep` log dan `localStorage` | Tidak ada JWK privat/token/PIN | unit + manual |
 
-## 5. Laporan
-`reports/verification-<tanggal>.md`: perangkat, OS, versi aplikasi, hasil per bagian, angka ukur (waktu cold start, memori setelah 24 jam, frame terlewat 4K, waktu online/offline terdeteksi), temuan terbuka. Hasil gerbang codec (N4.9) wajib ada sebelum M5 dan seterusnya dinyatakan stabil.
+## 4. Templat laporan perangkat (`reports/<fase>-<profil>.md`)
+```
+Perangkat: <model, RAM, penyimpanan, OS, versi Chromium, versi Node>
+Profil: A | B      Tanggal:      Penguji:
+| ID uji | Hasil (LULUS/GAGAL) | Waktu ukur (mis. boot→tayang) | Catatan/log |
+Temuan baru:   Keputusan/ADR terkait:
+```
 
-## 6. Definisi selesai rilis
-Semua uji §2 lulus pada perangkat §3 baris wajib; §4 lulus; teknisi menyelesaikan prosedur 9.5 sendirian pada perangkat bersih dan semua verifikasi lulus.
+## 5. Metrik yang diukur
+Waktu boot→tayang (target ≤ 60 dtk), waktu pemulihan peramban (≤ 10 dtk), waktu pemulihan beku (≤ 90 dtk), puncak memori renderer saat unduhan, jumlah koneksi/menit saat boot massal, `error_count`.
+
+## 5. Uji keamanan
+Daftar lengkap `SEC-T01..T44` ada di `SECURITY.md` (server: T01–T17, protokol T20–T29; node: T30–T44) dan dijalankan dengan `pnpm test:security`. Alat: `testssl.sh`, `nmap`, OWASP ZAP baseline, Trivy, `pnpm audit`, `gitleaks`, `lynis`, `systemd-analyze security`. Laporan per gerbang di `reports/k0.md`, `k1*.md`, `pentest.md`. Gerbang keamanan adalah syarat rilis: tidak ada rilis dengan uji SEC-T yang gagal.

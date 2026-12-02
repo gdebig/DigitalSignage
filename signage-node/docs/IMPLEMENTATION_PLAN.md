@@ -1,62 +1,175 @@
-# Implementation Plan & Task List — signage-node
+# IMPLEMENTATION_PLAN — signage-node
 
-Kerjakan berurutan; satu PR kecil per tugas dengan uji. Tandai `[x]` bila uji lulus. Rujukan SDD Node dalam kurung.
-Dependensi lintas-repo: M0 bergantung pada `PROTOCOL_CONTRACT.md` dan `packages/protocol`; gunakan `tools/server-sim` sampai server asli siap.
+Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = satu PR/commit. Tandai `[x]` setelah kriteria selesai terpenuhi dan `pnpm lint && pnpm typecheck && pnpm test && pnpm test:contract` hijau. Rujukan temuan (N-xx) ada di SDD v2.1.0 §11. **Kerjakan tugas server S0-* terlebih dulu atau paralel** (lihat `signage-server/docs/IMPLEMENTATION_PLAN.md`); node memerlukan kode galat `code` dari server, tetapi harus tetap kompatibel dengan server lama (401 tanpa `code` → `transient`).
 
-## M0 — Fondasi
-- [x] N0.1 Monorepo pnpm + Cargo workspace, TS strict, lint, Vitest, `cargo test`.
-- [x] N0.2 `packages/protocol` (sama dengan server) + fixture kontrak; `pnpm test:contract`.
-- [x] N0.3 `packages/engine`: resolusi playlist, prioritas, RRULE, zona waktu (bersama server); uji properti.
-- [x] N0.4 `constants.ts` dari kontrak §2.
-- [x] N0.5 `tools/server-sim`: register/pairing/manifest/aset/WS/SSE/polling/perintah + mode rusak (tanda tangan salah, jam menyimpang, WS diblokir).
+Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat diuji.
 
-## M1 — Core inti (4, 5)
-- [x] N1.1 Clock (offset, titik tengah RTT) + Auth/Signer (permintaan bertanda tangan P1363, verifikasi ES256 RFC 8785).
-- [x] N1.2 Connection Manager: WS `hello`/welcome, ping 25 s, backoff, fallback WS→SSE→polling, coba WS lagi 5 menit.
-- [x] N1.3 Telemetry: heartbeat 30 s ±10%, event, antrean offline 1000, `Idempotency-Key`.
-- [x] N1.4 Sync Engine: manifest ETag, verifikasi, unduh Range paralel 2, SHA-256, aktivasi atomik, GC 24 jam.
-- [x] N1.5 Scheduler memakai engine; uji offline (tanpa server).
-- [x] N1.6 Command Handler: semua `cmd.*` dengan `sig` valid.
+---
 
-## M2 — Renderer (7)
-- [x] N2.1 Gambar, video (audio menyala, loop, volume policy, satu decoder, satu sumber audio), transisi.
-- [x] N2.2 Pemilihan rendisi (MediaCapabilities, H.264 dasar, HEVC bila didukung, penurunan saat frame terlewat).
-- [x] N2.3 Animasi (Lottie/SVG/WebP/APNG/WebM alpha), HTML5 sandbox (origin terpisah), widget, dokumen→gambar.
-- [x] N2.4 Web Live (allowlist)/Snapshot, YouTube (audio per volume), HLS (hls.js); lewati saat offline.
+## Fase K — Keamanan (rincian: `SECURITY.md`, `SECURITY_PROTOCOL.md`)
 
-## M3 — Lock dan Setup (8)
-- [x] N3.1 Layar Setup (server URL, ca_fingerprint, nama node, PIN) + validasi PIN lemah; PBKDF2 verifier; keyboard fisik.
-- [x] N3.2 Pairing UI (kode ditampilkan) + penyimpanan token/kunci server.
-- [x] N3.3 Overlay PIN, batas 5 salah → 5 menit lalu backoff, event `pin_fail`, `fullscreen_exit`; PIN diperbarui dari `pin_verifier` manifest.
+> Pasangan server: `SK0-*` harus selesai lebih dulu agar node tidak terhubung ke server yang rute CMS-nya terbuka.
 
-## M4 — Shell desktop Tauri (10.4)
-- [x] N4.1 Proyek Tauri 2 + protokol kustom memuat aset lokal; IPC command ke Rust.
-- [x] N4.2 Rust `Net`: rustls verifikator kustom (pin `ca_fingerprint`), tokio WS/SSE/HTTP Range.
-- [x] N4.3 Rust `KeyStore`: kunci ECDSA P-256 di keyring, penandatanganan (P1363), enkripsi rahasia lokal.
-- [x] N4.4 Rust `Storage`: rusqlite + tata letak berkas.
-- [x] N4.5 Autoplay audio diaktifkan di WebView per OS; uji audio HDMI.
-- [x] N4.6 Kiosk: Windows (auto-start, Assigned Access, MSI/NSIS + cek WebView2), Linux (.deb/AppImage, unit systemd, sesi kiosk), macOS (.dmg bertanda tangan) opsional.
-- [x] N4.7 Updater: plugin Tauri + kunci rilis terpisah + rollback.
-- [x] N4.8 Provisioning: argumen CLI pemasang dan berkas provisioning.
-- [x] N4.9 **Gerbang codec**: uji 4K H.264 dan HEVC + audio HDMI di mini PC Windows dan Ubuntu nyata; bila gagal, tulis `DECISIONS.md` (pemutar native tertanam atau Electron).
+### K0 — Penutupan celah kritis (kerjakan bersama/ sebelum Fase 0)
+- [ ] **SN0-1 Setup di belakang PIN** (NF-01, ND-08): pada node `PAIRED`, `Ctrl+S`/setup/keluar kiosk menampilkan prompt PIN dan **tidak merender** formulir sebelum PIN benar; penghitung dan waktu kunci dipersist (pakai `clock_anchor`). Selesai bila: SEC-T30, SEC-T31 hijau.
+- [ ] **SN0-2 Hanya `https://`** (NF-03, ND-04): hentikan fallback `http://`; `ca_fingerprint` wajib; tolak input tanpa skema atau `http://` kecuali `SIGNAGE_ALLOW_INSECURE=1` (hanya build dev). Selesai bila: uji unit input setup (≥ 8 kasus) hijau.
+- [ ] **SN0-3 Ikat loopback** (NF-05, ND-02): `start:prod` dan `vite.config.ts` memakai `127.0.0.1`; hapus `host: true`; dokumentasikan bahwa dev server tidak untuk produksi. Selesai bila: SEC-T32 hijau (tidak ada port terbuka dari LAN). *(Menyatu dengan N0-6.)*
+- [ ] **SN0-4 Updater tetap mati** (NF-08, ND-17): pastikan tidak ada pemanggilan pembaruan otomatis; uji statis (`grep`/uji unit) yang gagal bila ada.
+**Gerbang K0 node:** SEC-T30..T32 hijau.
 
-## M5 — Android (9, 8.4)
-- [x] N5.1 Kotlin + WebView memuat Player Core; Net (pin fingerprint), Keystore, Storage.
-- [x] N5.2 HOME launcher default, screen pinning, boot receiver, izin overlay, pengecualian baterai, autoplay tanpa gestur.
-- [x] N5.3 Pembaruan APK terkelola (verifikasi tanda tangan) dan provisioning dari Setup.
+### K1 — Pengerasan penuh (menyatu dengan Fase 1)
+- [ ] **SN1-1 Perlindungan Host API** (ND-10): `Host`/`Origin`/`Sec-Fetch-Site`/token per-boot; uji iframe asing dan DNS rebinding (SEC-T36/T37). *(Bagian N1-1.)*
+- [ ] **SN1-2 CSP + sandbox + profil strict** (ND-11/12): header CSP dari host; iframe `sandbox="allow-scripts"`; sanitasi; profil `strict` bawaan, `web-enabled` per layar.
+- [ ] **SN1-3 Verifikasi nyata dan aturan SC-07/08** (ND-05): ES256, pin kunci, `serial`, `screen_id`, audiens, kedaluwarsa, `command_id` persisten (JSONL di host); uji SEC-T34. *(Memperluas N1-5.)*
+- [ ] **SN1-4 Kunci dan token di host** (ND-06, NF-04): hapus kunci/token dari `localStorage`; migrasi sekali; SEC-T33. *(Bagian N1-1.)*
+- [ ] **SN1-5 Kebijakan Chromium dan escape test** (ND-13/14): berkas kebijakan terkelola; flag; tanpa `--no-sandbox`/debug TCP; relaunch loop; SEC-T38.
+- [ ] **SN1-6 Skrip hardening OS** (ND-01/02/03/07/09): `install-autostart.sh --harden`: user `signage`/`signage-ui`, polkit terbatas, `nftables` per-UID, `usbguard`, SSH mode pemeliharaan, `ctrl-alt-del` mask, VT lock; SEC-T32, T39, T41.
+- [ ] **SN1-7 Sandbox systemd** (ND-15/16): direktif di Lampiran A; `systemd-analyze security` ≤ 2.5 (SEC-T40).
+- [ ] **SN1-8 Gateway TLS** (ND-04, SC-02): verifikator rantai ke `ca_fingerprint` + SAN di host; `connect-src 'self'`; SEC-T35. *(Memperluas N1-10.)*
+- [ ] **SN1-9 Protokol v1.2 klien** (SC-04/05/06/15/17): tanda tangan v2 (byte mentah, query, device id), `seq`, `session_id`, `cmd.token.rotate`, tampilan sidik jari pairing.
+- [ ] **SN1-10 Log/telemetri aman** (ND-18): redaksi, screenshot terkontrol (`policy.screenshots`), antrean event di host.
+**Gerbang K1 node:** SEC-T30..T44 hijau pada profil A dan B; `lynis` ≥ 75; `reports/k1-<profil>.md`.
 
-## M6 — Browser/PWA cadangan
-- [x] N6.1 Web Player/PWA, `/player/check`, fitur berkurang dilaporkan sebagai `mode: browser`.
+### K2
+- [ ] **SN2-1 Updater terverifikasi** (ND-17): minisign dengan kunci tertanam, anti-downgrade, rollback; pasangan SK2-1.
+- [ ] **SN2-2 TPM 2.0 (profil B, opsional)** (ND-06): segel kunci perangkat ke TPM.
+- [ ] **SN2-3 Uji penetrasi fisik** (kiosk escape, USB, kabel) dan laporan.
 
-## M7 — Diagnostik dan ketahanan
-- [x] N7.1 Diagnostik lokal, log berputar 50 MB, `cmd.logs`/`cmd.screenshot`.
-- [x] N7.2 Pemulihan crash/daya mati; watchdog; layar tak pernah kosong saat pergantian entri.
-- [x] N7.3 `cmd.migrate`, `cmd.reset`, `cmd.freeze`, `bye`.
+## Fase 0 — Hotfix: node hidup sendiri dan tidak menghapus identitas
 
-## M8 — Penerimaan
-- [x] N8.1 Pemasang dan prosedur teknisi (SDD Node 9.5) + `docs/INSTALL.md`.
-- [x] N8.2 Uji matriks perangkat (TESTING.md), uji 72 jam offline, uji 4K.
-- [x] N8.3 Uji lintas-repo dengan server asli (TESTING.md §4) dan laporan verifikasi.
+- [ ] **N0-1 Fixture kontrak galat autentikasi** (`packages/protocol`, `tools/server-sim`)
+  - Tambah tipe `AuthErrorBody {error, code, server_time}` dan enum `AuthErrorCode` ke `packages/protocol`; fixture JSON untuk tiap kode di kontrak §3; mode `server-sim`: `--fault clock_skew|device_not_found|device_revoked|nonce_reused`.
+  - Selesai bila: `pnpm test:contract` memvalidasi fixture terhadap skema; `server-sim` dapat memicu tiap mode.
 
-## Definisi selesai (setiap tugas)
-Kode + uji; lint/typecheck/test/test:contract hijau; tidak ada rahasia di repo; `PROTOCOL_CONTRACT.md` tidak diubah sepihak; keputusan dicatat di `DECISIONS.md`.
+- [ ] **N0-2 Jam andal** (N-07; `packages/player-core/src/clock.ts`, `connection.ts`, `sync.ts`, `apps/web/src/main.ts`)
+  - `ClockManager`: `bootstrapFromHealthz(serverUrl)`; `persistAnchor()`/`loadAnchor()` lewat `StorageAdapter` (`clock_anchor={server_ms, saved_wall_ms}`); `now() = max(Date.now()+offset, anchor.server_ms)`.
+  - Panggil bootstrap sebelum request bertanda tangan pertama sesudah boot; simpan anchor tiap sinkron dan tiap 60 dtk.
+  - Selesai bila: uji unit (jam sistem mundur 10 tahun tidak memundurkan `now()`); uji integrasi dengan `server-sim --fault clock_skew` (jam node +1 jam) berakhir tersambung.
+
+- [ ] **N0-3 Klasifikasi gagal-auth, hapus penghapusan identitas** (N-02; `sync.ts`, `connection.ts`, `main.ts`)
+  - Implementasi `classifyAuthFailure()` (ARCHITECTURE §6). `clock_skew` → perbarui offset, ulangi 1×. `device_not_found`/`device_not_paired` → status `IDENTITY_UNKNOWN`, lencana, coba tiap 60 dtk 24 jam, event `identity_unknown` sekali. `device_revoked` → status `REVOKED`, layar netral. 401 tanpa `code` → `transient`.
+  - **Hapus** `removeItem('player_config')` dan `keyStore.clearKeys()` dari `setOnDeviceUnpaired`. Pindahkan ke aksi "Pair ulang" operator (Ctrl+S) dan `cmd.reset`.
+  - Selesai bila: uji `server-sim` untuk empat mode galat: identitas tetap utuh dalam semua kasus; cache terus tayang pada `clock_skew`/`device_not_found`; layar netral pada `device_revoked`.
+
+- [ ] **N0-4 Koneksi ramah server** (N-06; `connection.ts`, `packages/protocol/src/constants.ts`)
+  - Backoff 1→60 dtk jitter 20% (konstanta dari `constants`), jitter awal acak 0–15 dtk pada boot, hormati `Retry-After`, fallback polling tiap 30 dtk dipertahankan, coba WS lagi tiap 5 menit. Tutup soket lama saat membuat baru.
+  - Selesai bila: uji unit jadwal backoff (deterministik dengan RNG injeksi); uji 50 klien simulasi menyebar ≥ 15 dtk.
+
+- [ ] **N0-5 Berkas deploy Linux** (N-01; `deploy/linux/`)
+  - Tulis `signage-node.service` (Lampiran A), `signage-kiosk.sh` (Lampiran B), `node.env.example`, `fallback.html` (logo + "Menunggu konten", tanpa dependensi jaringan), `install-autostart.sh` (pasang paket, buat user `signage`, direktori `/opt/signage`, `/var/lib/signage`, `/etc/signage/node.env`, aktifkan unit, autologin LightDM/GDM/labwc, matikan blanking, pasang `chrony`/`fake-hwclock`, opsi `--data-partition`, `--overlay` terpisah dan **terakhir**; idempoten; `--dry-run`).
+  - Selesai bila: `shellcheck` bersih; `systemd-analyze verify` tanpa galat; uji T-01..T-04 pada satu perangkat (SDD §10.11).
+
+- [ ] **N0-6 Build produksi & peluncuran** (N-01; `package.json`, `apps/web/vite.config.ts`)
+  - Skrip `build:web` dan `start:prod` yang melayani `dist` pada `127.0.0.1:5174` (sementara memakai `vite preview --host 127.0.0.1`; digantikan host di N1-1). Proksi `/api` dan `/ws` membaca `SERVER_URL` dari lingkungan, bukan `localhost:3000` yang di-hardcode.
+  - Selesai bila: `ss -ltnp` hanya menampilkan 127.0.0.1; unit `ExecStart` memakai `start:prod`; layar tayang setelah `systemctl reboot`.
+
+- [ ] **N0-7 Autoplay & Chromium** (`signage-kiosk.sh`, `main.ts`)
+  - Flag: `--kiosk --noerrdialogs --disable-infobars --no-first-run --disable-session-crashed-bubble --autoplay-policy=no-user-gesture-required --check-for-update-interval=31536000 --password-store=basic --user-data-dir=/var/lib/signage/chromium-profile`; pembersih `Singleton*` dan `exit_type` tiap iterasi gelung; tunggu `GET /` lokal ≤ 120 dtk. Pertahankan cadangan video bisu + lencana.
+  - Selesai bila: video bersuara tayang otomatis setelah reboot tanpa interaksi pada profil A dan B; setelah `kill -9 chromium` kembali tayang ≤ 10 dtk; tidak muncul dialog "Restore pages".
+
+- [ ] **N0-8 Cadangan tampilan & lewati item rusak** (N-08/AN-20; `renderer.ts`, `scheduler.ts`)
+  - Item gagal (error elemen media, gagal muat) dilewati ≤ 2 dtk, `error_count++`, event `render_error`; bila playlist kosong/semua gagal → `fallback.html` (iframe lokal atau route `/fallback`).
+  - Selesai bila: uji dengan aset rusak dan playlist kosong: layar tidak pernah kosong; `error_count` tercermin di heartbeat.
+
+- [ ] **N0-9 Uji injeksi galat** (`tools/fault/`, skrip `pnpm test:fault`)
+  - Skenario: T-18 (jam +1 jam), T-20 (server DB kosong), T-21 (`kill -9` berulang), T-22 (reconnect cepat), T-25 (manifest dimodifikasi; menunggu N1-5). Dijalankan terhadap `server-sim` dan, bila tersedia, server nyata.
+  - Selesai bila: `pnpm test:fault` hijau; laporan di `reports/fase0.md` memakai templat `TESTING.md`.
+
+**Gerbang Fase 0:** kriteria K-1..K-4 lulus pada 1 node percontohan (profil A atau B).
+
+## Fase 1 — node-host: identitas dan aset di sistem berkas, verifikasi nyata
+
+- [ ] **N1-1 Kerangka `apps/host`** (DEC-004/005/007)
+  - Paket baru `apps/host` (TS, Node 22, ESM). Pasang `listen('127.0.0.1', 5174)` saja. Sajikan `apps/web/dist`. Endpoint `/__health`, `/__state/identity` (GET/PUT atomik + `.bak`), `/__state/kv`, `/__state/pubkey`, `POST /__sign` (ECDSA P-256 IEEE P1363, kunci dibuat saat pertama dipakai, `0600`). Tolak permintaan dengan `Host`/`Origin` selain loopback. `Type=notify` (`sd_notify READY=1`).
+  - `adapters/host.ts`: `HostKeyStoreAdapter`, `HostStorageAdapter` (bagian state), `HostDeviceInfoAdapter`. `main.ts` memilih adaptor dari `window.__SIGNAGE_SHELL__ === 'host'` (deteksi `GET /__health`).
+  - Migrasi: bila `localStorage` berisi identitas lama dan host kosong → unggah ke host sekali, lalu hapus dari `localStorage`.
+  - Selesai bila: identitas bertahan setelah profil Chromium dihapus (T-26); `ss -ltnp` hanya loopback (T-27); tidak ada kunci privat di `localStorage`.
+
+- [ ] **N1-2 Penyimpanan media di host** (N-04; `apps/host/src/media.ts`)
+  - `PUT /__media/<sha>.part?offset=N` (menolak offset tidak berurutan), `POST /__media/<sha>/commit {size, sha256}` (host menghitung SHA-256 saat commit, `fsync`, `rename` ke `media/<sha>`, `fsync` direktori), `GET /__media/<sha>` dengan `Range`, `GET /__media` (daftar), `DELETE /__media/<sha>`, `GET /__media/<sha>/offset`. Hanya berkas yang lolos commit yang dapat disajikan.
+  - Selesai bila: uji unit/integrasi (resume, hash salah ditolak, Range 206/416); aset 93 MB tersaji dan dapat di-seek.
+
+- [ ] **N1-3 Unduhan resumable** (N-05; `sync.ts`)
+  - `downloadAsset`: potongan `Range` 8 MiB → `PUT` ke host; lanjut dari `offset` host; paralel = `policy.download_parallel`; retry per potongan dengan backoff; tidak ada `arrayBuffer()` seluruh berkas. GC hanya setelah aktivasi penuh + 24 jam.
+  - Selesai bila: T-24 lulus (putus 60% + daya mati → lanjut); puncak memori renderer < 100 MB saat mengunduh 93 MB.
+
+- [ ] **N1-4 Aktivasi atomik & urutan rollback** (`sync.ts`)
+  - Simpan `manifests/active.json` dan `active.prev.json` atomik; aktivasi hanya bila semua aset terverifikasi; satu aset gagal 3× → item dilewati + `asset_fail`, manifest tetap aktif bila lainnya lengkap (kebijakan: item kritis menahan aktivasi).
+  - Selesai bila: uji putus daya saat aktivasi → boot berikutnya memakai manifest valid terakhir.
+
+- [ ] **N1-5 Verifikasi tanda tangan nyata** (N-03; `signer.ts`)
+  - Hapus `return true`. Verifikasi ES256 di semua mode (WebCrypto; `@noble/curves` di konteks non-aman), kanonikalisasi RFC 8785. Pin `server_signing_keys` dari pairing ke penyimpanan; `manifest.keys` hanya menambah kunci jika `kid` baru ditandatangani kunci tepercaya.
+  - Selesai bila: T-25 lulus (satu bit diubah ditolak, `manifest_reject`, manifest lama tetap tayang); fixture kontrak valid/invalid lulus di Node dan browser.
+
+- [ ] **N1-6 Watchdog & pemulihan bertingkat** (N-09; `apps/host`, `renderer.ts`, unit)
+  - Halaman mengirim `POST /__alive` tiap 10 dtk; host mengirim `sd_notify WATCHDOG=1` hanya bila denyut ≤ 60 dtk (unit `WatchdogSec=60`); `run/running.lock` + deteksi `unclean_shutdown` → verifikasi integritas aset bertahap di latar; skrip kiosk: 3× peramban gagal beruntun → `systemctl restart signage-node`; 5× → `systemctl reboot` (maks 1 reboot per 10 menit).
+  - Selesai bila: membekukan halaman (`SIGSTOP` Chromium) → pulih otomatis ≤ 90 dtk; tidak ada loop reboot.
+
+- [ ] **N1-7 Telemetri nyata & antrean event persisten** (N-09; `telemetry.ts`, `apps/host/src/sysinfo.ts`)
+  - `/__sysinfo`: `statfs`, CPU, memori, suhu (`/sys/class/thermal`), uptime. `error_count` nyata. Screenshot nyata (`POST /__screenshot` → host menangkap lewat `grim`/`import`/CDP) menggantikan kanvas palsu. Antrean event JSONL di `events/queue.jsonl` (maks 1000, FIFO, idempoten), dikirim ulang setelah koneksi pulih.
+  - Selesai bila: nilai nyata tampil di CMS; antrean bertahan setelah `kill -9` dan terkirim tanpa duplikat.
+
+- [ ] **N1-8 Provisioning & first boot** (AN-01/13/22)
+  - Baca `/boot/firmware/signage-node.json` (atau partisi data) berisi `server_urls[]`, `ca_fingerprint`, `enrollment_token?`, `node_name_prefix`; mDNS `_signage._tcp`; layar pairing otomatis (kode+QR) pada boot pertama; mulai tayang segera setelah aset item pertama lengkap; "Menunggu server" dengan alamat yang dicoba bila server tak terjangkau.
+  - Selesai bila: node baru tanpa input keyboard muncul kode pairing, dipasangkan dari CMS, dan tayang; boot berikutnya langsung tayang.
+
+- [ ] **N1-9 Profil root read-only (profil A)** (SDD §10.12)
+  - `install-autostart.sh --data-partition` + `--overlay` (terakhir); verifikasi bahwa seluruh penulisan ada di `/var/lib/signage`; mode pemeliharaan (`signage-maintenance on|off`).
+  - Selesai bila: T-16 lulus (cabut daya 10× saat unduh/aktivasi; tidak ada korupsi; identitas utuh).
+
+- [ ] **N1-10 Gateway jaringan & TLS pinning** (N1-10, DEC-004/AGENTS #5; `apps/host/src/net.ts`)
+  - `Net` adaptor via host: `/__net/*` (REST proksi bertanda tangan oleh host, WS lewat host) dengan verifikator rantai yang hanya menerima CA ber-SHA-256 = `ca_fingerprint`. Halaman tidak lagi memanggil server langsung (CSP `connect-src 'self'`).
+  - Selesai bila: koneksi ke server dengan CA berbeda ditolak; uji penerimaan tetap hijau; kunci tidak pernah keluar dari host. *(Dapat digeser ke akhir Fase 1; catat penyimpangan AGENTS #5 di DECISIONS sampai selesai.)*
+
+**Gerbang Fase 1:** K-1..K-10 lulus pada profil A dan B; `reports/fase1-A.md`, `reports/fase1-B.md` terisi.
+
+## Fase 2 — Fitur piSignage (setelah Fase 1 stabil)
+- [ ] **N2-1 Jadwal & masa berlaku** (AN-26): konsumsi `schedule`/`valid_from/valid_to` dari manifest via `packages/engine`; tergantung S2-1.
+- [ ] **N2-2 Update & rollback Linux** (AN-09): pemasangan atomik `releases/<ver>` + symlink `current`; rollback setelah 3 kegagalan start; event `update_rollback`; tergantung S2-2.
+- [ ] **N2-3 Daya layar CEC** (AN-24): adaptor `DisplayPower` (`cec-ctl` / `cec-client`), `cmd.power` bertanda tangan, jadwal dari manifest (`policy.power`), "display hilang ≠ crash" (tunggu ≤ 60 dtk, maks 1 reboot); tergantung S2-3.
+
+---
+## Lampiran A — `deploy/linux/signage-node.service`
+```ini
+[Unit]
+Description=Signage Node - local host (identity, media, watchdog)
+# Sengaja TANPA network-online.target
+After=local-fs.target network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=signage
+Group=signage
+WorkingDirectory=/opt/signage/signage-node
+Environment=NODE_ENV=production
+EnvironmentFile=-/etc/signage/node.env
+ExecStart=/usr/bin/node apps/host/dist/index.js
+Restart=always
+RestartSec=3
+WatchdogSec=60
+StateDirectory=signage
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/var/lib/signage
+
+[Install]
+WantedBy=multi-user.target
+```
+Sebelum N1-1 selesai: `Type=simple`, tanpa `WatchdogSec`, `ExecStart=/usr/bin/pnpm start:prod`.
+
+## Lampiran B — `deploy/linux/signage-kiosk.sh`
+Salin dari SDD §10.6 dengan perubahan: URL `http://127.0.0.1:5174/`; tunggu `GET /__health` (fallback `GET /`); hitung kegagalan beruntun (3× → `sudo systemctl restart signage-node`, 5× → reboot terkendali dengan penjaga 10 menit); keluar dari gelung hanya via `SIGTERM`. Pemicu: `~/.config/autostart/signage-kiosk.desktop` (GNOME/XFCE/LightDM) atau `~/.config/labwc/autostart` (Raspberry Pi OS).
+
+## Lampiran C — `node.env.example`
+```
+SERVER_URL=https://192.168.1.10
+CA_FINGERPRINT=<sha256 root CA>
+SIGNAGE_STATE_DIR=/var/lib/signage
+SIGNAGE_PLAYER_URL=http://127.0.0.1:5174/
+SIGNAGE_PROFILE_DIR=/var/lib/signage/chromium-profile
+```

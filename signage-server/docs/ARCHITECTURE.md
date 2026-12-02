@@ -1,69 +1,77 @@
 # Architecture — signage-server
 
-Turunan SDD Server bagian 2–8. Kontrak dengan node: `PROTOCOL_CONTRACT.md`.
+Turunan SDD v2.1.0 bagian 3, 5, 9, 11, 12. Kontrak dengan node: `PROTOCOL_CONTRACT.md` v1.1.
 
-## 1. Gambaran
+## 1. Gambaran *(rancangan target; tidak berubah dari v1.0, lihat §9 untuk status as-built)*
 ```
- Node (layar) ──HTTPS 443 (outbound dari node)──▶ Caddy (TLS, H2, aset) ─▶ app (api+realtime) ─▶ PostgreSQL
+ Node (layar) ──HTTPS 443 (outbound dari node)──▶ Caddy (TLS, H2) ─▶ app (api+realtime) ─▶ Repository ─▶ PostgreSQL | db.json
  Browser admin ───────────────────────────────────▶   │                     │
-                                                       └─ /api/v1/player/assets/* (api cek token → X-Accel-Redirect setara)
-                                    worker (FFmpeg, thumbnail, snapshot, konversi, backup, pembersihan) ◀─ pg-boss (PostgreSQL)
+                                                       └─ /api/v1/player/assets/*  (Range, ETag)
+                                    worker (FFmpeg, thumbnail, snapshot, backup, pembersihan) ◀─ antrean (pg-boss / tugas lokal)
 ```
-Jaringan Docker: `edge` (hanya proxy), `core` (proxy, app, worker, db), `egress-terbatas` (hanya worker snapshot; blokir alamat privat/link-local/metadata).
+Jaringan Docker: `edge` (proxy), `core` (internal), `egress-terbatas` (worker snapshot). Bare-metal: `signage-server.service` (systemd) di `127.0.0.1:3000` di belakang Caddy.
 
-## 2. Layanan (profil ringan, compose.yaml)
+## 2. Layanan
 | Layanan | Isi | Catatan |
 |---|---|---|
-| proxy | Caddy | TLS dari CA internal (IP sebagai SAN), routing, kompresi, rate limit dasar, kirim file aset |
-| app | Node.js/TS: Fastify REST, WebSocket `/ws/player`, SSE `/events`, penyaji SPA `/cms/*` dan `/updates/*` | Satu proses; kode siap dipisah api/realtime |
-| worker | Image sama, konkurensi 1 | FFmpeg, thumbnail, Playwright (snapshot) dan LibreOffice (dokumen) hanya per tugas, clamscan per unggahan |
-| db | PostgreSQL 16 | Satu-satunya state: data, antrean (pg-boss), nonce dan sesi (tabel berumur pendek), LISTEN/NOTIFY |
+| proxy | Caddy, CA internal | Rute `/api/*`, `/updates/*`, `/healthz`, `/ws/*`, (`/events` bila S1-7), SPA CMS |
+| app | Fastify REST + WS (`ws`) + SSE | Satu proses; **satu-satunya penulis state** (AGENTS #12) |
+| worker | Tugas latar (FFmpeg, backup, retensi) | Tidak menulis `db.json` sendiri |
+| db | PostgreSQL 16 (standar produksi) | Tabel nonce/sesi/antrean perintah/event di PG |
 
-Routing: `/cms/*`→app (SPA), `/api/v1/*`→app, `/ws/*` dan `/events`→app, `/api/v1/player/assets/*`→app lalu proxy kirim file, `/updates/*`→app, `/healthz` dan `/metrics` hanya jaringan internal.
-
-## 3. Modul `apps/server/src`
+## 3. Modul `apps/server/src` (perubahan v2.1 ★)
 | Modul | Tanggung jawab |
 |---|---|
-| `config` | `.env` tervalidasi (zod), `constants.ts` (nilai bersama kontrak) |
-| `db` | Klien pg, migrasi, repositori |
-| `auth` | Login Argon2id, TOTP, sesi, CSRF, RBAC (Admin/Kontributor/User, izin per grup layar) |
-| `device-auth` | Verifikasi tanda tangan perangkat (ECDSA P-256 P1363), nonce, toleransi ±5 menit, token perangkat, pencabutan |
-| `pairing` | register, long-poll, pair dengan kode/QR |
-| `media` | Unggah tus, hash SHA-256, clamscan, deteksi tipe isi, thumbnail, job transcoding, kalkulasi kebutuhan rendisi |
-| `playlist` | Item, entri bersarang, prioritas, RRULE, target; resolusi memakai `packages/engine` |
-| `manifest` | Susun manifest per layar, kanonikalisasi RFC 8785, tanda tangan ES256, simpan di cache tabel, ETag, picu `manifest.changed` |
-| `keys` | Kunci penandatangan (terenkripsi), rotasi via `keys`, kunci rilis pembaruan terpisah |
-| `realtime` | WS (hello valid ≤5 s, ping 25 s), SSE, registry koneksi, perintah bertanda tangan, antrean perintah tertunda, deteksi offline 90 s, NOTIFY lintas proses |
-| `player-api` | Endpoint node: manifest, assets, status, events, uploads |
-| `commands` | Perintah ke layar + hasil (event/unggahan) |
-| `emergency`, `approvals`, `freeze` | Siaran darurat, alur persetujuan, change freeze |
-| `proofofplay`, `audit` | Pencatatan, ringkasan harian, retensi dan pembersihan, ekspor CSV |
-| `updates` | Umpan `/updates/{platform}/latest` (format Tauri updater) |
-| `ops` | `/healthz`, `/metrics`, cadangan terjadwal, pemantauan ruang disk dan jatah log (>90%) |
-| `security` | Header, rate limit, proteksi WS (Origin untuk browser saja), anti-SSRF di worker |
+| `config` ★ | `.env` zod; penolakan start produksi bila rahasia bawaan; `constants` dari kontrak |
+| `db` ★ | `repository.ts` (antarmuka), `json-repository.ts` (atomik, debounce, `.bak`, flush), `pg-repository.ts`, `migrations/` |
+| `auth` | Login, TOTP, sesi (persisten), CSRF, RBAC |
+| `device-auth` ★ | Verifikasi tanda tangan perangkat, nonce, toleransi ±5 menit; **badan galat `{error, code, server_time}`** |
+| `pairing` ★ | register/poll/pair; kode 8 karakter, rate limit, token disimpan sebagai hash |
+| `media` ★ | Unggahan streaming ke `.part` → hash → `rename`; `Range` benar (a-b, a-, -n) |
+| `playlist`, `manifest` ★ | Resolusi playlist; manifest bertanda tangan; **jadwal/validitas** (S2-1); tanpa cadangan "semua media" kecuali dikonfigurasi |
+| `keys` | Kunci penandatangan `0600`; rotasi lewat `keys` |
+| `realtime` ★ | WS: satu koneksi per perangkat, liveness `pong`, `hello` tervalidasi, perintah antre persisten; pemeriksa offline tunggal (15 dtk) |
+| `player-api` | manifest, assets, status, events, uploads; screenshot ke `screenshots/<id>.jpg` |
+| `commands`, `proofofplay`, `audit`, `updates`, `ops` ★ | `ops`: `/healthz` jujur (DB, `timestamp`), `/metrics` terautentikasi |
+| `security` | Header, rate limit, anti-SSRF worker |
 
-## 4. Model data (usulan; sempurnakan lewat migrasi)
-`users, roles, permission_groups, sessions, totp_secrets, audit_log` ·
-`screens(id, name, group_key, orientation, timezone, critical, device_id, status, last_heartbeat_at, capabilities jsonb, pin_verifier jsonb, policy jsonb)` ·
-`devices(id, public_key jwk, token_hash, revoked_at, platform, mode, version)` · `pairings(code, qr_token, poll_token_hash, expires_at, used)` ·
-`groups, group_members` · `media(id, type, status, sha256, size, mime, meta)` · `renditions(media_id, kind(h264/hevc/original), codec, res, audio, path, sha256)` ·
-`items, playlist_entries(item_id, child_id, priority, rrule, target)` · `screen_content(screen_id, root_item)` · `emergencies` · `changes(approval)` ·
-`manifests(screen_id, version, body jsonb, sig)` · `signing_keys(kid, enc_private, public, status)` · `nonces(device_id, nonce, expires_at)` ·
-`events(device_id, kind, detail, ts)` · `proof_of_play(screen_id, item_id, started_at, dur)` · `pop_daily(screen_id, item_id, day, plays)` · `jobs` (pg-boss).
+## 4. Perilaku kunci (normatif)
+### 4.1 Persistensi `JsonRepository`
+`persist()` hanya menandai kotor dan menjadwalkan `flush()` (debounce 500 ms; heartbeat tidak memaksa tulis segera). `flush()`: serialisasi snapshot tanpa field besar → `db.json.<pid>.tmp` → `fsync` → salin `db.json` ke `db.json.bak` → `rename` → `fsync` direktori. Muat: `db.json` → `db.json.bak` → **hentikan dengan galat jelas**. `SIGTERM/SIGINT`: `flush()` sebelum `app.close()`. Screenshot: berkas terpisah (tmp+rename).
 
-## 5. Alur kunci
-**Pairing**: node register → server buat pairing_code/qr_token/poll_token → node long-poll → Admin pair → server buat device_token + kembalikan kunci publik penandatangan.
-**Publikasi konten**: Admin pilih konten → (persetujuan bila layar kritis) → `manifest` rebuild → simpan → NOTIFY → `realtime` kirim `manifest.changed` → node GET manifest (ETag) → unduh aset (Range) → aktivasi atomik.
-**Pemilihan rendisi**: dari `capabilities` + resolusi layar: 2160p bila layar ≥3840 lebar; HEVC asli hanya bila `codecs` memuat `hevc` dan berkas kompatibel; selain itu H.264+AAC (transcode bila belum ada). URL di manifest sudah membawa rendisi terpilih.
-**Perintah**: Admin POST `/screens/{id}/commands` → tanda tangan server → kirim lewat WS bila terhubung, bila tidak simpan dan kirim saat `hello` berikutnya (`cmd_pending` di ack heartbeat) → hasil lewat `event`/`POST /player/uploads`.
-**Offline detection**: job tiap 15 s menandai layar offline bila `now - last_heartbeat > 90 s`.
-**Retensi**: job harian meringkas proof-of-play (pop_daily), menghapus rinci > 180 hari, audit > 36 bulan; jika jatah log > 90% hapus rinci tertua dan beri peringatan.
+### 4.2 WebSocket
+`hello`: validasi `device`, `revoked`, tanda tangan, `|now−ts| ≤ toleransi`, nonce; bila ada klien lama → tutup (kode 4000 `replaced`); simpan klien baru; `welcome{server_time, heartbeat_s(policy), manifest_version}`; kirim perintah tertunda. `close`: hapus entri hanya jika `clients.get(id)?.ws === ws`. `ping` 25 dtk; tutup bila `pong` tak datang dalam 2 interval.
 
-## 6. Keamanan (ringkas)
-TLS 1.3, HSTS, CSP, rate limit per IP/akun/perangkat; CSRF; nonce anti-replay di tabel; manifest dan perintah bertanda tangan; kunci terenkripsi saat istirahat dan dimuat saat start; HTML5 package dari origin terpisah dengan CSP ketat; web eksternal hanya domain di daftar putih; ClamAV per unggahan; audit semua tindakan.
+### 4.3 Autentikasi perangkat
+Urutan: header → skew (`clock_skew`) → perangkat (`device_not_found`) → cabut (`device_revoked`) → token (`invalid_token`) → nonce (409 `nonce_reused`) → tanda tangan (`bad_signature`). Semua balasan memuat `server_time`; `X-Server-Time` selalu ada. Rute `/player/manifest` untuk perangkat dikenal tanpa layar → 404 `device_not_paired`.
+
+### 4.4 Manifest
+Satu manifest per layar, ES256 atas RFC 8785, ETag = versi (hash isi). Memuat (S2-1) `schedule{rrule,start,end}` per item, `valid_from/valid_to`, `policy.power`. Playlist kosong → manifest dengan root kosong (node menampilkan `fallback.html`), bukan seluruh media.
+
+### 4.5 Aset
+`Range` per kontrak §8; unggah streaming; nama berkas `<sha256>.<ext>`; `fsync` + `rename`.
+
+## 5. Model data
+Seperti usulan v1.0 (lihat SDD §3 dan `schema.sql`), ditambah: `commands(pending, delivered_at)`, `events`, `proof_of_play`, `sessions`, `nonces` persisten di PG; `devices.token_hash`; `screens.last_screenshot_path` (bukan blob); `screens.policy.power`. Migrasi berurutan di `src/db/migrations`.
+
+## 6. Alur kunci
+Pairing → publikasi konten → perintah → deteksi offline → retensi: sama seperti v1.0, dengan perubahan §4.
 
 ## 7. Deployment
-`deploy/compose.yaml`, `Caddyfile` (internal CA, IP sebagai SAN), `.env.example`, skrip: `install.sh` (Docker, UFW 443/80, unattended-upgrades), `backup.sh` (pg_dump + konfigurasi, rotasi), `restore.sh`, `show-ca-fingerprint.sh` (SHA-256 root CA untuk Setup node). Pembaruan: tarik image, `docker compose up -d`, migrasi otomatis, rollback ke tag sebelumnya.
+- **Compose**: `restart: unless-stopped`, healthcheck `/healthz` (503 saat DB turun), sandi DB dari `.env`, satu definisi volume `storage_media`.
+- **Bare-metal**: `deploy/signage-server.service` (`Restart=always`, `EnvironmentFile=/etc/signage/server.env`, `ExecStart=node apps/server/dist/index.js`, `StateDirectory`), PostgreSQL native atau mode JSON kecil.
+- **Skrip**: `install.sh` (+ `show-ca-fingerprint.sh` yang benar-benar ada), `backup.sh`, `restore.sh`.
 
-## 8. Titik ekstensi (bukan tahap awal)
-Redis/Valkey bila >1 replika app; pisah api/realtime; MediaMTX untuk RTSP; object storage S3; DNS + ACME DNS-01 bila ada domain.
+## 8. Titik ekstensi
+Redis bila >1 replika; pisah api/realtime; MediaMTX; S3.
+
+## 9. Status implementasi (as-built, 2026-12-01)
+| Area | Kondisi kode | Rujukan |
+|---|---|---|
+| Penyimpanan | `Database` = Map + `db.json`; `pg` tidak dipakai | S-01, S-02, S-03, S-06 |
+| Realtime | Race hapus klien; tanpa pong; `hello` tanpa ts/nonce | S-04, S-07 |
+| Autentikasi perangkat | 401 tanpa `code`; `X-Server-Time` ada | S-05 |
+| Pairing | kode 6 hex; token plaintext | S-08 |
+| Media | Range bug; unggah buffer | S-09 |
+| Manifest | tanpa jadwal; fallback semua media | S-10 |
+| Ops/Deploy | health statis; default tidak aman; compose/Caddy cacat kecil; tanpa systemd | S-11, S-12 |

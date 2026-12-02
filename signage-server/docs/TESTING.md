@@ -1,50 +1,42 @@
-# Testing & Verification — signage-server
+# TESTING — signage-server
 
-Turunan SDD Server 8.3–8.5 dan kriteria penerimaan SDD Node 10.7. Tugas dianggap selesai hanya bila uji relevan lulus.
-
-## 1. Piramida uji
-| Lapis | Alat | Cakupan |
+## 1. Lapisan uji
+| Lapisan | Alat | Cakupan |
 |---|---|---|
-| Unit | Vitest | engine/RRULE, kanonikalisasi RFC 8785, tanda tangan ES256, verifikasi ECDSA P1363, nonce, pemilihan rendisi, retensi |
-| Integrasi | Vitest + Postgres (testcontainers) | auth, pairing, manifest, realtime, media pipeline, job |
-| Kontrak | JSON Schema + OpenAPI (lihat §4) | semua pesan WS, endpoint node, manifest, updates |
-| E2E | Playwright | CMS: login+MFA, unggah, playlist, publikasi, pairing, perintah |
-| Beban/ketahanan | k6 + skrip | 15 koneksi WS + heartbeat, reconnect storm, server mati |
-| Keamanan | skrip + manual | replay, tanda tangan palsu, SSRF, rate limit, CSRF |
+| Unit | Vitest | `JsonRepository` (atomik, debounce, `.bak`), parser `Range`, `deny()`/kode galat, validasi `hello`, klem manifest |
+| Kontrak repositori | Vitest | Suite yang sama dijalankan terhadap `JsonRepository` dan `PgRepository` (Testcontainers/PG lokal) |
+| Kontrak protokol | `pnpm test:contract` | Fixture bersama dengan node: manifest, badan galat, tanda tangan P1363 |
+| Integrasi | Vitest + Fastify inject + klien WS | Pairing, manifest, aset, WS (dua soket), perintah antre |
+| Injeksi galat | `pnpm test:fault` | `kill -9` saat flush, truncate `db.json`, PG mati, dua proses, 50 klien, jam bergeser |
+| Beban | k6 | 50–100 klien WS + polling; boot massal |
+| E2E | Playwright | CMS: pairing, publish, status |
 
-## 2. Uji wajib per area
-**Autentikasi perangkat**: permintaan valid → 200; `X-Ts` di luar ±5 menit → 401; nonce dipakai ulang → 409; tanda tangan diubah 1 bit → 401; token dicabut → 401; isi tubuh diubah → 401.
-**WebSocket**: tanpa `hello` dalam 5 s → ditutup; `hello` valid → `welcome` berisi `server_time, heartbeat_s, manifest_version`; ping tiap 25 s; heartbeat → `ack` dengan `server_time`; 90 s tanpa heartbeat → layar offline (toleransi ≤ 2 menit total di CMS); pesan perintah memuat `sig` valid.
-**Fallback**: WS diblokir → SSE → polling 30 s; WS dicoba lagi tiap 5 menit (uji dengan node simulator).
-**Manifest**: ETag/304; tanda tangan dapat diverifikasi dengan kunci dari `keys`; urutan kunci kanonik; tanpa bidang waktu server; rotasi kunci (node lama tetap menerima); aktivasi atomik (aset hilang → tidak diaktifkan, sisi node).
-**Pairing**: kode sekali pakai, kedaluwarsa, batas percobaan per IP; long-poll ±25 s.
-**Media**: berkas kompatibel tidak di-transcode; video H.264/HEVC 4K 640 MB tersimpan apa adanya; transcode menghasilkan H.264+AAC stereo (trek audio ada); satu job sekaligus; EICAR ditolak; tipe isi palsu ditolak; Range resume benar.
-**Rendisi**: capabilities `hevc` → HEVC asli; tanpa `hevc` → H.264; layar <3840 → ≤1080p.
-**Perintah**: latensi <2 s ke layar terhubung; perintah ke layar offline tertunda lalu dikirim saat `hello`; `cmd.migrate` membawa server_url+fingerprint; `cmd.reset`.
-**Retensi**: simulasi 65k rekaman/hari×180 hari muat di jatah log; pembersihan harian; peringatan >90%.
-**Keamanan**: SSRF snapshot ke 127.0.0.1/169.254.169.254/10.x ditolak; CSRF; rate limit login; header HSTS/CSP; port selain 80/443 tertutup (nmap).
-**Pencadangan**: backup → restore ke instans bersih → login, layar, media, manifest utuh; waktu < RTO 4 jam.
-**Sumber daya**: RAM idle < ~1,5 GB dengan 15 node simulator terhubung; catat CPU.
-**Kapasitas**: 20 file ×640 MB + rendisi + log + DB tidak melebihi anggaran; peringatan disk saat tinggi.
+## 2. Definisi selesai
+Uji ditulis lebih dulu dan gagal; `lint`, `typecheck`, `test`, `test:contract` hijau; kriteria "Selesai bila" terpenuhi dengan bukti; kontrak diperbarui di **kedua** repo bila berubah; tidak ada uji yang dilemahkan; tidak ada rahasia/`db.json` pengguna di log atau repo.
 
-## 3. Pemantauan hasil
-Setiap run menulis `reports/verification-<tanggal>.md`: versi, hasil per bagian, angka ukur (RAM, latensi, waktu restore), dan kegagalan terbuka.
+## 3. Uji khusus v2.1
+| ID | Skenario | Lulus bila | Tugas |
+|---|---|---|---|
+| T-10 | `kill -9` server saat `flush` | Boot dengan data valid (`db.json` atau `.bak`); tercatat di audit | S0-2 |
+| T-19 | `db.json` terpotong/rusak | `.bak` dipakai; jika keduanya rusak, server menolak start | S0-2 |
+| T-31 | `app`+`worker` berjalan, pairing baru | Perangkat tidak hilang | S0-3 |
+| T-22 | Soket baru sebelum soket lama ditutup | Perintah dan `manifest.changed` tiba di soket baru | S0-4 |
+| T-32 | Soket tanpa `pong` | Ditutup ≤ 50 dtk | S0-4 |
+| T-33 | Tiap kasus auth gagal | `code` + `server_time` sesuai kontrak §3; klien lama tetap jalan | S0-5 |
+| T-34 | `hello` ts di luar toleransi / replay | Ditolak | S0-5 |
+| T-35 | `Range` (≥10 kasus) | Sesuai kontrak §8 | S0-6 |
+| T-36 | Unggah 100 MB, putus di tengah | Tidak ada berkas bernama hash parsial; RSS terkendali | S0-6 |
+| T-37 | `/healthz` saat repository mati | 503 `database:down`; `timestamp` ada | S0-7 |
+| T-07 | 50 klien serentak | Semua online ≤ 3 menit; tanpa offline palsu | S0-8 |
+| T-17 | PG `kill -9` + cabut daya host saat publish | Publish lengkap atau tidak sama sekali; node reconnect tanpa alarm palsu | S1-2 |
+| T-38 | Start server sebelum PG | Healthy otomatis saat PG hidup | S1-4 |
+| T-39 | Migrasi `db.json`→PG | Data identik; perangkat lama tetap terautentikasi | S1-2/S1-5 |
+| T-40 | Produksi dengan rahasia bawaan | Server menolak start | S1-6 |
+| T-41 | Reboot host server | Layanan hidup otomatis; node kembali online ≤ 3 menit | S1-6 |
+| T-42 | Jadwal di manifest (golden) | Manifest deterministik; node mengevaluasi sesuai zona | S2-1 |
 
-## 4. Verifikasi kompatibilitas lintas-repo (WAJIB)
-Tujuan: membuktikan server dan node benar-benar saling berbicara.
-1. **Fixture kontrak bersama** di `packages/protocol/fixtures/`: contoh `hello`, `welcome`, `heartbeat`, `cmd.*`, `manifest` bertanda tangan, REST bertanda tangan (dengan kunci uji tetap) beserta hasil yang diharapkan. Berkas identik di repo node; `pnpm test:contract` memvalidasi skema dan memverifikasi tanda tangan.
-2. **Vektor kripto**: pasangan kunci uji ECDSA dan ES256, dengan tanda tangan yang diketahui, dibuat satu kali; server harus memverifikasi tanda tangan dari implementasi WebCrypto, Rust (`p256`), dan Kotlin; server menghasilkan manifest yang harus terverifikasi oleh ketiganya.
-3. **Node simulator** (`tools/node-sim`, Node.js): register→pairing→hello→heartbeat→sync→unduh→event→perintah; mendukung mode WS/SSE/polling, mode "tanda tangan salah", dan "jam menyimpang".
-4. **Uji integrasi nyata** (setelah node M-tahap siap): `docker compose up` server + aplikasi desktop node (Windows dan Ubuntu) pada LAN; jalankan skenario:
-   - pairing dengan kode dan layar muncul di CMS;
-   - publikasi playlist (gambar + video H.264 + video HEVC 4K + YouTube) dan tayang dengan audio via HDMI;
-   - matikan server: layar tetap tayang; hidupkan: layar online ≤ 2 menit, antrean event terkirim;
-   - kirim `cmd.screenshot`, `cmd.logs`, `cmd.rename`, `cmd.freeze`;
-   - ubah PIN di CMS lalu uji PIN baru di node (offline setelah manifest tersinkron);
-   - rotasi kunci penandatangan;
-   - `cmd.migrate` ke alamat/fingerprint baru;
-   - manifest rusak (tanda tangan salah) ditolak node dan tayangan lama berlanjut.
-5. Hasil uji lintas-repo dicatat di kedua repo; kegagalan adalah blocker rilis.
+## 4. Templat laporan (`reports/<fase>.md`)
+Lingkungan (OS, Node, PG, mode), daftar uji dengan LULUS/GAGAL + bukti, temuan baru, ADR terkait.
 
-## 5. Definisi selesai rilis
-Semua uji §2 lulus; §4 lulus dengan perangkat nyata; prosedur instalasi (SDD 7.5) dijalankan teknisi dari awal pada VM bersih tanpa bantuan; audit keamanan checklist SDD bagian 6 terisi.
+## 5. Uji keamanan
+Daftar lengkap `SEC-T01..T44` ada di `SECURITY.md` (server: T01–T17, protokol T20–T29; node: T30–T44) dan dijalankan dengan `pnpm test:security`. Alat: `testssl.sh`, `nmap`, OWASP ZAP baseline, Trivy, `pnpm audit`, `gitleaks`, `lynis`, `systemd-analyze security`. Laporan per gerbang di `reports/k0.md`, `k1*.md`, `pentest.md`. Gerbang keamanan adalah syarat rilis: tidak ada rilis dengan uji SEC-T yang gagal.

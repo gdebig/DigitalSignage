@@ -1,13 +1,36 @@
 # Keputusan Arsitektur & Implementasi (ADR) — signage-node
 
-## DEC-001: Arsitektur Player Core & Antarmuka Adaptor
-- **Konteks**: Aplikasi layar signage ditargetkan untuk desktop (Windows/Linux/macOS), Android, dan peramban/PWA sebagai cadangan. Logika sinkronisasi manifest, kriptografi ES256, resolusi jadwal RRULE, dan penanganan kegagalan jaringan harus konsisten di semua platform.
-- **Keputusan**: Seluruh logika bisnis diisolasi di `packages/player-core` (TypeScript), berkomunikasi hanya melalui adaptor berantarmuka tetap (`Net`, `KeyStore`, `Storage`, `DeviceInfo`, `Kiosk`). Shell per platform (Tauri, Kotlin, Browser) hanya mengimplementasikan adaptor tipis.
+## DEC-001: Arsitektur Player Core & Antarmuka Adaptor *(tetap)*
+Seluruh logika bisnis di `packages/player-core` (TypeScript), berkomunikasi hanya melalui adaptor berantarmuka tetap (`Net`, `KeyStore`, `Storage`, `DeviceInfo`, `Kiosk`, dan `DisplayPower` bila F2). Shell per platform hanya mengimplementasikan adaptor tipis.
 
-## DEC-002: Desktop Shell Tauri 2 (Rust)
-- **Konteks**: AN-09 dan AGENTS.md menetapkan Tauri 2 sebagai stack utama desktop untuk menghemat memori (<150 MB) dan ukuran binary dibandingkan Electron.
-- **Keputusan**: Menggunakan Tauri 2 dengan Rust untuk TLS pinning sertifikat CA internal, penyimpanan kunci privat ECDSA P-256 yang aman, dan protokol kustom penayangan aset lokal.
+## DEC-002: Desktop Shell Tauri 2 (Rust) *(ditunda oleh DEC-004)*
+Tauri 2 tetap menjadi opsi desktop (Windows/macOS). Pada fase v2.1.0 tidak dikembangkan.
 
-## DEC-003: Autoplay Audio HDMI & Screen Pinning
-- **Konteks**: Sesuai aturan keras §8, seluruh layar menayangkan audio lewat HDMI tanpa interaksi sentuh.
-- **Keputusan**: Mengonfigurasi WebView Android dengan `mediaPlaybackRequiresUserGesture = false` dan screen pinning `startLockTask()`, serta pengaturan kiosk fullscreen di desktop shell.
+## DEC-003: Autoplay Audio HDMI & Screen Pinning *(tetap)*
+Android: `mediaPlaybackRequiresUserGesture=false` + `startLockTask()`. Desktop/Linux: autoplay tanpa gestur lewat flag peramban.
+
+## DEC-004: Shell Linux Kiosk = node-host + Chromium (menggantikan prioritas Tauri) — DISETUJUI 2026-12-01
+- **Konteks**: Audit kode (SDD §11) menunjukkan satu-satunya mode yang berjalan adalah web player lewat Vite dev server; `main.rs` Tauri tidak punya gelung pemulihan dan variabel GPU spesifik mesin. Target prioritas: Raspberry Pi 4/5 dan mini PC x86 Linux.
+- **Keputusan**: Dibuat `apps/host` (Node.js) sebagai shell Linux Kiosk yang mengimplementasikan adaptor `KeyStore`, `Storage`, `DeviceInfo`, dan kemudian `Net`, serta Chromium kiosk dikelola systemd. `player-core` tidak berubah. Tauri/Android dipertahankan di repo tetapi ditunda.
+- **Konsekuensi**: Tidak perlu Rust toolchain di perangkat Pi; dependensi sistem cukup Node.js 22 + Chromium.
+
+## DEC-005: Amandemen aturan "tanpa listener masuk" — DISETUJUI
+Host membuka listener **hanya** di `127.0.0.1:5174`. Aturan diubah menjadi "outbound-only ke jaringan; loopback diizinkan". Diuji: `ss -ltnp` tidak menampilkan alamat selain loopback (uji T-27).
+
+## DEC-006: Identitas tidak pernah dihapus otomatis; perilaku D-1/D-2 — DISETUJUI
+Lihat `PROTOCOL_CONTRACT.md` §10. `device_not_found` → lanjut memutar cache + pair ulang manual; `device_revoked` → hentikan tayangan, layar netral berlogo, identitas disimpan.
+
+## DEC-007: Kunci dan penandatanganan di host — DISETUJUI (penyempurnaan SDD §12.3)
+Kunci ECDSA P-256 dibuat dan disimpan host (`0600`); halaman meminta tanda tangan lewat `POST /__sign` pada loopback. `identity.json` ditulis atomik dengan cadangan `.bak`. Jalur WebCrypto/`localStorage` hanya untuk mode pengembangan (`adapters/web.ts`) dan harus menampilkan peringatan.
+
+## DEC-008: Dua profil perangkat A (Raspberry Pi 4/5) dan B (mini PC x86) — DISETUJUI
+Basis perangkat lunak sama. Profil A memakai root read-only (overlay) dengan partisi `SIGNAGE_DATA`; profil B boleh root biasa. Penerimaan wajib lulus pada keduanya.
+
+## DEC-009: PIN untuk setup dan profil konten `strict` — DISETUJUI 2026-12-02
+Setup/pergantian server/keluar kiosk pada node `PAIRED` wajib PIN dengan penghitung persisten. Konten web/YouTube nonaktif secara bawaan (profil `strict`); `web-enabled` per layar oleh Admin dan tercatat audit.
+
+## DEC-010: Isolasi dua pengguna dan egress per-UID — DISETUJUI
+`signage` (host, egress hanya ke server) dan `signage-ui` (Chromium, loopback saja pada profil strict); aturan `nftables` per-UID + `IPAddressDeny/Allow` di unit host.
+
+## DEC-011: Updater nonaktif sampai verifikasi minisign tersedia — DISETUJUI
+Lihat ND-17; diaktifkan setelah SK2-1/SN2-1.
