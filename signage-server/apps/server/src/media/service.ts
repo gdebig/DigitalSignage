@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, createReadStream } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, createReadStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { hashSha256Hex } from '@signage/protocol';
 import type { Database } from '../db/database.js';
 import type { MediaItem } from '../db/types.js';
+import { safeJoin, safeJoinExistingFile, assertPathInsideDir } from '../security/safe-join.js';
 
 export class MediaService {
   private mediaDir: string;
@@ -12,7 +12,7 @@ export class MediaService {
     private db: Database,
     storageDir: string
   ) {
-    this.mediaDir = join(storageDir, 'media');
+    this.mediaDir = safeJoin(storageDir, 'media');
     if (!existsSync(this.mediaDir)) {
       mkdirSync(this.mediaDir, { recursive: true });
     }
@@ -25,7 +25,13 @@ export class MediaService {
       const files = readdirSync(this.mediaDir);
       for (const file of files) {
         if (file.startsWith('.')) continue;
-        const fullPath = join(this.mediaDir, file);
+        let fullPath: string | null;
+        try {
+          fullPath = safeJoinExistingFile(this.mediaDir, file);
+        } catch {
+          continue;
+        }
+        if (!fullPath) continue;
         const stat = statSync(fullPath);
         if (!stat.isFile() || stat.size === 0) continue;
 
@@ -66,7 +72,7 @@ export class MediaService {
     const sha256 = hashSha256Hex(buffer);
     const ext = name.includes('.') ? name.split('.').pop() : 'bin';
     const filename = `${sha256}.${ext}`;
-    const filePath = join(this.mediaDir, filename);
+    const filePath = safeJoin(this.mediaDir, filename);
 
     writeFileSync(filePath, buffer);
 
@@ -104,16 +110,22 @@ export class MediaService {
     headers: Record<string, string | number>;
   } {
     let filePath = media.path;
-    if (!existsSync(filePath)) {
+    try {
+      filePath = assertPathInsideDir(this.mediaDir, filePath);
+    } catch {
+      filePath = '';
+    }
+    if (!filePath || !existsSync(filePath)) {
       const filename = media.path.includes('/') ? media.path.split('/').pop()! : media.path;
-      const inMediaDir = join(this.mediaDir, filename);
-      if (existsSync(inMediaDir)) {
+      const inMediaDir = safeJoinExistingFile(this.mediaDir, filename);
+      if (inMediaDir) {
         filePath = inMediaDir;
       } else {
-        const bySha = join(this.mediaDir, `${media.sha256}.mp4`);
-        if (existsSync(bySha)) filePath = bySha;
+        const bySha = safeJoinExistingFile(this.mediaDir, `${media.sha256}.mp4`);
+        if (bySha) filePath = bySha;
       }
     }
+    filePath = assertPathInsideDir(this.mediaDir, filePath);
 
     const stat = statSync(filePath);
     const fileSize = stat.size;

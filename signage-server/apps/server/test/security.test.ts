@@ -1,10 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, symlinkSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config/index.js';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * SEC-T01 — Matriks Akses Otomatis (SV-01 Default-Tolak + SV-02 RBAC + Izin Grup)
@@ -515,5 +519,145 @@ describe('SEC-T01: Default-Deny Route Access & RBAC Matrix (SV-01 / SV-02)', () 
       });
       expect(delMediaRes.statusCode).toBe(200);
     });
+  });
+});
+
+/**
+ * SEC-T02 — Perlindungan Path Traversal & safeJoin (SF-02, SV-12)
+ * Referensi: docs/SECURITY.md §3.3 & §5, docs/IMPLEMENTATION_PLAN.md SK0-2.
+ */
+describe('SEC-T02: Path Traversal Protection & safeJoin (SF-02 / SV-12)', () => {
+  let app: FastifyInstance;
+  let tempDir: string;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'signage-sec-t02-'));
+    // Create sensitive decoy files inside tempDir and verify server data dir too
+    writeFileSync(join(tempDir, 'signing-key.json'), JSON.stringify({ secret: 'TOP-SECRET-SIGNING-KEY' }));
+
+    const config = loadConfig({
+      PORT: '0',
+      HOST: '127.0.0.1',
+      NODE_ENV: 'test',
+      STORAGE_DIR: tempDir,
+      COOKIE_SECRET: 'sec-t02-test-secret-at-least-32-chars-long'
+    });
+    app = buildApp(config);
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address();
+    if (!addr || typeof addr === 'string') {
+      throw new Error('Failed to bind ephemeral port for SEC-T02');
+    }
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  afterAll(async () => {
+    (app as any).realtimeService.close();
+    await app.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('rejects traversal payloads via app.inject (/assets/..%2f, %2e%2e%2f, NUL byte, /etc/passwd)', async () => {
+    const payloads = [
+      '/assets/..%2f..%2f..%2f..%2fdata%2fsigning-key.json',
+      '/assets/%2e%2e%2f%2e%2e%2f%2e%2e%2f%2e%2e%2fdata%2fsigning-key.json',
+      '/assets/..%2f..%2f..%2f..%2fdata%2fdb.json',
+      '/assets/%2e%2e%2f%2e%2e%2f%2e%2e%2fpackage.json',
+      '/assets/..%2f..%2f..%2f..%2f..%2f..%2f..%2fetc%2fpasswd',
+      '/assets/..%5c..%5cpackage.json',
+      '/assets/index.js%00.png',
+      '/assets/..%2findex.html'
+    ];
+
+    for (const url of payloads) {
+      const res = await app.inject({ method: 'GET', url });
+      expect([403, 404]).toContain(res.statusCode);
+      expect(res.body).not.toContain('PRIVATE KEY');
+      expect(res.body).not.toContain('password_hash');
+      expect(res.body).not.toContain('root:x:0');
+      expect(res.body).not.toContain('"name": "signage-server-monorepo"');
+      expect(res.body).not.toContain('CMS Digital Signage');
+    }
+  });
+
+  it('rejects real HTTP traversal via curl --path-as-is (including %2e%2e%2f and raw ../)', async () => {
+    const rawPaths = [
+      '/assets/../../../../data/signing-key.json',
+      '/assets/../../../../data/db.json',
+      '/assets/../../../../package.json',
+      '/assets/..%2f..%2f..%2f..%2fdata%2fsigning-key.json',
+      '/assets/%2e%2e%2f%2e%2e%2f%2e%2e%2f%2e%2e%2fpackage.json',
+      '/assets/../../../../../../../etc/passwd',
+      '/assets/../index.html'
+    ];
+
+    for (const p of rawPaths) {
+      const { stdout: out } = await execFileAsync(
+        'curl',
+        ['-sS', '--max-time', '5', '--path-as-is', '-w', '\n__HTTP_STATUS__:%{http_code}', `${baseUrl}${p}`],
+        { encoding: 'utf-8' }
+      );
+      const markerIdx = out.lastIndexOf('\n__HTTP_STATUS__:');
+      const body = out.slice(0, markerIdx);
+      const status = parseInt(out.slice(markerIdx + '\n__HTTP_STATUS__:'.length).trim(), 10);
+
+      expect([403, 404]).toContain(status);
+      expect(body).not.toContain('PRIVATE KEY');
+      expect(body).not.toContain('password_hash');
+      expect(body).not.toContain('root:x:0');
+      expect(body).not.toContain('"name": "signage-server-monorepo"');
+      expect(body).not.toContain('CMS Digital Signage');
+    }
+  });
+
+  it('enforces safeJoin module directly (rejects .., NUL, backslash, absolute, symlink escape; allows valid file)', async () => {
+    const safeJoinMod = await import('../src/security/safe-join.js');
+    const { safeJoin, safeJoinExistingFile } = safeJoinMod;
+
+    const sandboxBase = mkdtempSync(join(tmpdir(), 'signage-safejoin-base-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'signage-safejoin-outside-'));
+    try {
+      mkdirSync(join(sandboxBase, 'sub'), { recursive: true });
+      writeFileSync(join(sandboxBase, 'sub', 'ok.js'), 'console.log("ok");');
+      writeFileSync(join(outsideDir, 'secret.txt'), 'OUTSIDE-SECRET');
+      symlinkSync(join(outsideDir, 'secret.txt'), join(sandboxBase, 'evil-link.js'));
+
+      // Valid relative path
+      expect(safeJoin(sandboxBase, 'sub/ok.js')).toBe(resolve(sandboxBase, 'sub/ok.js'));
+      expect(safeJoinExistingFile(sandboxBase, 'sub/ok.js')).toBe(resolve(sandboxBase, 'sub/ok.js'));
+
+      // Invalid / traversal paths MUST throw
+      const badInputs = [
+        '../outside.txt',
+        'sub/../../outside.txt',
+        '..%2fsecret.txt',
+        '%2e%2e%2fsecret.txt',
+        'sub\\..\\..\\secret.txt',
+        'ok.js\0.png',
+        'ok.js%00.png',
+        '/etc/passwd',
+        ''
+      ];
+      for (const bad of badInputs) {
+        expect(() => safeJoin(sandboxBase, bad)).toThrow();
+      }
+
+      // Symlink pointing outside base MUST be rejected
+      expect(() => safeJoinExistingFile(sandboxBase, 'evil-link.js')).toThrow();
+    } finally {
+      rmSync(sandboxBase, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('still serves legitimate compiled CMS assets under /assets/* with nosniff header', async () => {
+    const cmsAssetsDir = resolve(process.cwd(), 'apps/cms/dist/assets');
+    const files = readdirSync(cmsAssetsDir).filter((f) => f.endsWith('.js'));
+    expect(files.length).toBeGreaterThan(0);
+
+    const res = await app.inject({ method: 'GET', url: `/assets/${files[0]}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
 });

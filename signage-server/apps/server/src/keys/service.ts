@@ -1,12 +1,12 @@
 import { generateKeyPairSync, createPublicKey } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import {
   signManifestObject,
   signCommandObject,
   type Manifest,
   type SigningKeyInfo
 } from '@signage/protocol';
+import { safeJoin } from '../security/safe-join.js';
 
 interface PersistedSigningKey {
   kid: string;
@@ -23,7 +23,7 @@ export class KeyService {
   private jwk: any;
 
   constructor(storageDir?: string) {
-    const keyFile = storageDir ? join(storageDir, 'signing-key.json') : null;
+    const keyFile = storageDir ? safeJoin(storageDir, 'signing-key.json') : null;
 
     if (keyFile && existsSync(keyFile)) {
       try {

@@ -4,7 +4,7 @@ import fastifyCors from '@fastify/cors';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyWebsocket from '@fastify/websocket';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, createReadStream } from 'node:fs';
+import { existsSync, createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,6 +29,11 @@ import {
   isLightCommand,
   getAuthUser
 } from './security/route-access.js';
+import {
+  safeJoin,
+  safeJoinExistingFile,
+  PathTraversalError
+} from './security/safe-join.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
 export function buildApp(config: Config): FastifyInstance {
@@ -121,18 +126,25 @@ export function buildApp(config: Config): FastifyInstance {
     join(process.cwd(), 'cms/dist')
   ];
   let cmsDistPath: string | null = null;
+  let cmsAssetsPath: string | null = null;
   for (const p of candidateCmsPaths) {
-    if (existsSync(join(p, 'index.html'))) {
+    if (existsSync(p) && safeJoinExistingFile(p, 'index.html')) {
       cmsDistPath = p;
+      cmsAssetsPath = safeJoin(p, 'assets');
       break;
     }
   }
 
-  // 1. Root & CMS SPA Static Routes
+  // 1. Root & CMS SPA Static Routes (SV-12: safeJoin + streaming, no readFileSync)
   app.get('/', async (req, reply) => {
-    if (cmsDistPath && existsSync(join(cmsDistPath, 'index.html'))) {
-      const html = readFileSync(join(cmsDistPath, 'index.html'), 'utf8');
-      return reply.type('text/html; charset=utf-8').send(html);
+    if (cmsDistPath) {
+      const indexFile = safeJoinExistingFile(cmsDistPath, 'index.html');
+      if (indexFile) {
+        return reply
+          .header('X-Content-Type-Options', 'nosniff')
+          .type('text/html; charset=utf-8')
+          .send(createReadStream(indexFile));
+      }
     }
 
     return reply.type('text/html; charset=utf-8').send(`
@@ -165,13 +177,35 @@ export function buildApp(config: Config): FastifyInstance {
     `);
   });
 
-  // Serve compiled CMS static assets (/assets/*)
+  // Serve compiled CMS static assets (/assets/*) strictly guarded by safeJoin (SV-12 / SF-02)
   app.get('/assets/*', async (req, reply) => {
-    if (cmsDistPath) {
+    const rawUrl = req.raw.url || '';
+    const rawPathOnly = rawUrl.split('?')[0];
+    // Tolak secara eksplisit percobaan traversal mentah maupun URL-encoded pada raw URL
+    if (
+      rawPathOnly.includes('..') ||
+      /%2e/i.test(rawPathOnly) ||
+      /%00/i.test(rawPathOnly) ||
+      /%5c/i.test(rawPathOnly) ||
+      rawPathOnly.includes('\\')
+    ) {
+      return reply.status(403).send({ error: 'Invalid asset path', code: 'path_traversal' });
+    }
+
+    if (cmsAssetsPath) {
       const assetFile = (req.params as any)['*'];
-      const filePath = join(cmsDistPath, 'assets', assetFile);
-      if (existsSync(filePath)) {
-        const ext = filePath.split('.').pop() || '';
+      let filePath: string | null;
+      try {
+        filePath = safeJoinExistingFile(cmsAssetsPath, assetFile);
+      } catch (err) {
+        if (err instanceof PathTraversalError) {
+          return reply.status(403).send({ error: 'Invalid asset path', code: 'path_traversal' });
+        }
+        throw err;
+      }
+
+      if (filePath) {
+        const ext = filePath.split('.').pop()?.toLowerCase() || '';
         const mimeTypes: Record<string, string> = {
           js: 'application/javascript; charset=utf-8',
           css: 'text/css; charset=utf-8',
@@ -181,8 +215,10 @@ export function buildApp(config: Config): FastifyInstance {
           woff2: 'font/woff2'
         };
         const mime = mimeTypes[ext] || 'application/octet-stream';
-        const content = readFileSync(filePath);
-        return reply.type(mime).send(content);
+        return reply
+          .header('X-Content-Type-Options', 'nosniff')
+          .type(mime)
+          .send(createReadStream(filePath));
       }
     }
     return reply.status(404).send({ error: 'Asset not found' });
@@ -190,8 +226,14 @@ export function buildApp(config: Config): FastifyInstance {
 
   // Favicon
   app.get('/favicon.ico', async (req, reply) => {
-    if (cmsDistPath && existsSync(join(cmsDistPath, 'favicon.ico'))) {
-      return reply.type('image/x-icon').send(readFileSync(join(cmsDistPath, 'favicon.ico')));
+    if (cmsDistPath) {
+      const icoFile = safeJoinExistingFile(cmsDistPath, 'favicon.ico');
+      if (icoFile) {
+        return reply
+          .header('X-Content-Type-Options', 'nosniff')
+          .type('image/x-icon')
+          .send(createReadStream(icoFile));
+      }
     }
     return reply.status(204).send();
   });
@@ -1264,10 +1306,22 @@ export function buildApp(config: Config): FastifyInstance {
   });
 
   app.setNotFoundHandler((req, reply) => {
+    const rawPathOnly = (req.raw.url || '').split('?')[0];
+    if (rawPathOnly.includes('..') || /%2e/i.test(rawPathOnly) || /%00/i.test(rawPathOnly)) {
+      return reply.status(403).send({
+        error: 'Invalid path',
+        code: 'path_traversal'
+      });
+    }
     const accept = req.headers.accept || '';
-    if (!req.url.startsWith('/api/') && accept.includes('text/html') && cmsDistPath && existsSync(join(cmsDistPath, 'index.html'))) {
-      const html = readFileSync(join(cmsDistPath, 'index.html'), 'utf8');
-      return reply.type('text/html; charset=utf-8').send(html);
+    if (!req.url.startsWith('/api/') && !req.url.startsWith('/assets/') && accept.includes('text/html') && cmsDistPath) {
+      const indexFile = safeJoinExistingFile(cmsDistPath, 'index.html');
+      if (indexFile) {
+        return reply
+          .header('X-Content-Type-Options', 'nosniff')
+          .type('text/html; charset=utf-8')
+          .send(createReadStream(indexFile));
+      }
     }
     return reply.status(404).send({
       message: `Route ${req.method}:${req.url} not found`,

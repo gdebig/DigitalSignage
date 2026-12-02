@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { safeJoin } from '../security/safe-join.js';
 import type {
   User,
   Session,
@@ -42,7 +42,7 @@ export class Database {
         if (!existsSync(storageDir)) {
           mkdirSync(storageDir, { recursive: true });
         }
-        this.dbFilePath = join(storageDir, 'db.json');
+        this.dbFilePath = safeJoin(storageDir, 'db.json');
         this.loadFromDisk();
       } catch (err) {
         console.warn('Failed to initialize database storage path:', err);
