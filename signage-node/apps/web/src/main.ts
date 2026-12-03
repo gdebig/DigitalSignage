@@ -489,6 +489,33 @@ async function bootstrap() {
       card.appendChild(btnStartSetup);
 
       if (savedConfig && savedConfig.deviceId && savedConfig.deviceToken) {
+        const btnOperatorRepair = document.createElement('button');
+        btnOperatorRepair.id = 'btn-operator-repair';
+        btnOperatorRepair.type = 'button';
+        btnOperatorRepair.textContent = 'Hapus Identitas & Pair Ulang';
+        Object.assign(btnOperatorRepair.style, {
+          background: '#7f1d1d',
+          color: '#fecaca',
+          fontSize: '0.85rem',
+          padding: '0.6rem',
+          marginTop: '0.5rem'
+        });
+        btnOperatorRepair.onclick = async () => {
+          if (!setupGuard.canApplyServerChange(Boolean(confirmCheckbox?.checked))) {
+            renderOverlay('Centang konfirmasi ganda terlebih dahulu untuk menghapus identitas & pair ulang.');
+            return;
+          }
+          stopActivePlayer();
+          await storage.removeItem('player_config');
+          await keyStore.clearKeys();
+          savedConfig = null;
+          guardLock.setPinVerifier(null);
+          setupGuard.setPaired(false);
+          setupGuard.requestOpenSetup();
+          renderOverlay('Identitas lama telah dihapus oleh operator. Silakan pasangkan ulang perangkat.');
+        };
+        card.appendChild(btnOperatorRepair);
+
         const btnCancelSetup = document.createElement('button');
         btnCancelSetup.id = 'btn-cancel-setup';
         btnCancelSetup.type = 'button';
@@ -779,17 +806,84 @@ async function bootstrap() {
       });
     }
 
-    player.setOnDeviceUnpaired(async (reason: string) => {
-      stopActivePlayer();
-      await storage.removeItem('player_config');
-      await keyStore.clearKeys();
-      savedConfig = null;
-      guardLock.setPinVerifier(null);
-      setupGuard.setPaired(false);
-      setupGuard.requestOpenSetup();
-      renderOverlay(
-        `Layar belum dihubungkan ke server (${reason}). Silakan klik Mulai Pasangkan Layar untuk membuat kode pairing baru.`
+    const renderIdentityUnknownBadge = (show: boolean, reason?: string) => {
+      let badge = document.getElementById('identity-unknown-badge');
+      if (!show) {
+        if (badge) badge.remove();
+        return;
+      }
+      if (!badge) {
+        badge = document.createElement('div');
+        badge.id = 'identity-unknown-badge';
+        Object.assign(badge.style, {
+          position: 'fixed',
+          bottom: '16px',
+          right: '16px',
+          zIndex: '9000',
+          padding: '0.6rem 1rem',
+          borderRadius: '8px',
+          background: 'rgba(120, 53, 15, 0.92)',
+          border: '1px solid #f59e0b',
+          color: '#fef3c7',
+          fontSize: '0.85rem',
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.4)'
+        });
+        document.body.appendChild(badge);
+      }
+      badge.textContent = `Server tidak mengenal perangkat ini${reason ? ` (${reason})` : ''} — konten cache tetap tayang. Tekan Ctrl+S untuk pair ulang.`;
+    };
+
+    const renderRevokedScreen = (reason?: string) => {
+      renderIdentityUnknownBadge(false);
+      displayContent.innerHTML = '';
+      const wrapper = document.createElement('div');
+      wrapper.id = 'revoked-screen';
+      Object.assign(wrapper.style, {
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: '100%',
+        height: '100%',
+        background: '#090d16',
+        color: '#e2e8f0',
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        textAlign: 'center',
+        padding: '2rem'
+      });
+      wrapper.appendChild(createTextEl('h2', 'Digital Signage', { color: '#38bdf8', marginBottom: '0.75rem' }));
+      wrapper.appendChild(
+        createTextEl('p', 'Akses perangkat ini telah dicabut oleh administrator.', {
+          color: '#f8fafc',
+          fontSize: '1.05rem',
+          marginBottom: '0.5rem'
+        })
       );
+      if (reason) {
+        wrapper.appendChild(createTextEl('p', `Detail: ${reason}`, { color: '#94a3b8', fontSize: '0.85rem' }));
+      }
+      wrapper.appendChild(
+        createTextEl('p', 'Identitas perangkat tetap disimpan. Hubungi administrator atau tekan Ctrl+S untuk pair ulang.', {
+          color: '#64748b',
+          fontSize: '0.8rem',
+          marginTop: '1rem'
+        })
+      );
+      displayContent.appendChild(wrapper);
+    };
+
+    // N0-3 / Kontrak §10: JANGAN PERNAH menghapus player_config atau kunci perangkat pada gagal-auth!
+    player.setOnAuthStatusChange((status, detail) => {
+      if (status === 'OK') {
+        renderIdentityUnknownBadge(false);
+      } else if (status === 'IDENTITY_UNKNOWN') {
+        // D-1: konten cache tetap tayang + tampilkan lencana non-destruktif
+        renderIdentityUnknownBadge(true, detail.reason);
+      } else if (status === 'REVOKED') {
+        // D-2: hentikan tayangan, tampilkan layar netral berlogo, identitas tetap utuh
+        renderRevokedScreen(detail.reason);
+      }
     });
 
     await player.start();

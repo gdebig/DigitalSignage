@@ -20,6 +20,7 @@ export interface ConnectionEvents {
   onCommand?: (payload: CommandPayload) => void;
   onStateChange?: (mode: TransportMode, connected: boolean) => void;
   onServerTimeSync?: (serverTimeMs: number) => void;
+  onBye?: (reason: string) => void;
 }
 
 export class ConnectionManager {
@@ -200,6 +201,12 @@ export class ConnectionManager {
         this.sendWsMessage('ack', { server_time: this.clock.getCorrectedTimeMs() }, id);
       } else {
         console.warn('Command signature verification failed for:', t);
+      }
+    } else if (t === 'bye') {
+      const reason = typeof p?.reason === 'string' ? p.reason : 'unknown';
+      this.events.onBye?.(reason);
+      if (reason === 'revoked') {
+        this.stop();
       }
     } else if (t === 'ack') {
       if (typeof p?.server_time === 'number' && Number.isFinite(p.server_time)) {

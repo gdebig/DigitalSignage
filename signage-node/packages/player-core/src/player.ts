@@ -13,6 +13,8 @@ import { Scheduler } from './scheduler.js';
 import { CommandHandler } from './command.js';
 import { LockManager } from './lock.js';
 import { Renderer } from './renderer.js';
+import type { AuthStatus } from './auth-failure.js';
+import type { AuthStatusDetail } from './sync.js';
 import type { Manifest, ManifestItem, NodeState, PinVerifier } from '@signage/protocol';
 
 export interface PlayerConfig {
@@ -75,6 +77,11 @@ export class PlayerCore {
         },
         onServerTimeSync: () => {
           this.clock.persistAnchor(this.storage).catch(() => {});
+        },
+        onBye: (reason) => {
+          if (reason === 'revoked') {
+            this.sync.handleRevoked('bye:revoked', 'device_revoked').catch(() => {});
+          }
         }
       }
     );
@@ -108,6 +115,12 @@ export class PlayerCore {
           }
           // Note: scheduler.setManifest(manifest) already calls evaluate(true) which invokes onItemChange.
           // We do not redundantly invoke onItemChangeHandler here to prevent aborting active media elements.
+        },
+        onAuthStatusChange: (status, detail) => {
+          if (status === 'REVOKED') {
+            this.scheduler.stop();
+          }
+          this.onAuthStatusChangeHandler?.(status, detail);
         },
         onDeviceUnpaired: (reason: string) => {
           this.onDeviceUnpairedHandler?.(reason);
@@ -194,6 +207,7 @@ export class PlayerCore {
 
   private onItemChangeHandler?: (item: ManifestItem | null, remainingSec: number) => void;
   private onDeviceUnpairedHandler?: (reason: string) => void;
+  private onAuthStatusChangeHandler?: (status: AuthStatus, detail: AuthStatusDetail) => void;
 
   setOnItemChange(handler: (item: ManifestItem | null, remainingSec: number) => void) {
     this.onItemChangeHandler = handler;
@@ -201,6 +215,14 @@ export class PlayerCore {
 
   setOnDeviceUnpaired(handler: (reason: string) => void) {
     this.onDeviceUnpairedHandler = handler;
+  }
+
+  setOnAuthStatusChange(handler: (status: AuthStatus, detail: AuthStatusDetail) => void) {
+    this.onAuthStatusChangeHandler = handler;
+  }
+
+  getAuthStatus(): AuthStatus {
+    return this.sync.getAuthStatus();
   }
 
   async start() {
@@ -219,6 +241,7 @@ export class PlayerCore {
 
   stop() {
     this.clock.stopPeriodicAnchorPersistence();
+    this.sync.stop();
     this.scheduler.stop();
     this.telemetry.stop();
     this.connection.stop();

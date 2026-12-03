@@ -1,4 +1,5 @@
 export * from './adapters.js';
+export * from './auth-failure.js';
 export * from './clock.js';
 export * from './signer.js';
 export * from './connection.js';

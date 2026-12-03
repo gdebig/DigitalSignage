@@ -3,17 +3,29 @@ import {
   ASSET_GC_GRACE_PERIOD_HOURS,
   hashSha256Hex,
   hashSha256HexAsync,
+  type AuthErrorCode,
   type Manifest,
   type ManifestAsset
 } from '@signage/protocol';
 import type { NetAdapter, StorageAdapter } from './adapters.js';
+import { classifyAuthFailure, type AuthStatus } from './auth-failure.js';
 import type { ClockManager } from './clock.js';
 import type { SignerManager } from './signer.js';
 import type { TelemetryManager } from './telemetry.js';
 
+export const IDENTITY_UNKNOWN_RETRY_INTERVAL_MS = 60_000; // 60 detik (Kontrak §10.3)
+export const IDENTITY_UNKNOWN_MAX_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 jam (Kontrak §10.3)
+
+export interface AuthStatusDetail {
+  code: AuthErrorCode | null;
+  reason: string;
+}
+
 export interface SyncEvents {
   onManifestActivated?: (manifest: Manifest) => void;
   onSyncError?: (error: Error) => void;
+  onAuthStatusChange?: (status: AuthStatus, detail: AuthStatusDetail) => void;
+  /** @deprecated Dipertahankan non-destruktif; gunakan onAuthStatusChange (N0-3). */
   onDeviceUnpaired?: (reason: string) => void;
 }
 
@@ -21,6 +33,12 @@ export class SyncEngine {
   private activeManifest: Manifest | null = null;
   private currentEtag: string | null = null;
   private downloading = false;
+  private authStatus: AuthStatus = 'OK';
+  private identityUnknownRecorded = false;
+  private identityRevokedRecorded = false;
+  private consecutiveInvalidTokenCount = 0;
+  private unknownRetryTimer: ReturnType<typeof setInterval> | null = null;
+  private unknownStartedAt: number | null = null;
 
   constructor(
     private net: NetAdapter,
@@ -51,7 +69,65 @@ export class SyncEngine {
     return this.activeManifest;
   }
 
-  async syncManifest(): Promise<boolean> {
+  getAuthStatus(): AuthStatus {
+    return this.authStatus;
+  }
+
+  stop() {
+    this.stopUnknownRetryTimer();
+  }
+
+  private stopUnknownRetryTimer() {
+    if (this.unknownRetryTimer !== null) {
+      clearInterval(this.unknownRetryTimer);
+      this.unknownRetryTimer = null;
+    }
+  }
+
+  private scheduleUnknownRetry() {
+    if (this.unknownStartedAt === null) {
+      this.unknownStartedAt = Date.now();
+    }
+    if (this.unknownRetryTimer !== null) return;
+    this.unknownRetryTimer = setInterval(() => {
+      if (this.authStatus !== 'IDENTITY_UNKNOWN') {
+        this.stopUnknownRetryTimer();
+        return;
+      }
+      if (this.unknownStartedAt !== null && Date.now() - this.unknownStartedAt >= IDENTITY_UNKNOWN_MAX_WINDOW_MS) {
+        this.stopUnknownRetryTimer();
+        return;
+      }
+      this.syncManifest().catch(() => {});
+    }, IDENTITY_UNKNOWN_RETRY_INTERVAL_MS);
+    if (typeof (this.unknownRetryTimer as any)?.unref === 'function') {
+      (this.unknownRetryTimer as any).unref();
+    }
+  }
+
+  private markAuthRecovered() {
+    this.consecutiveInvalidTokenCount = 0;
+    this.unknownStartedAt = null;
+    this.stopUnknownRetryTimer();
+    if (this.authStatus !== 'OK') {
+      this.authStatus = 'OK';
+      this.identityUnknownRecorded = false;
+      this.identityRevokedRecorded = false;
+      this.events.onAuthStatusChange?.('OK', { code: null, reason: 'recovered' });
+    }
+  }
+
+  async handleRevoked(reason = 'device_revoked', code: AuthErrorCode | null = 'device_revoked') {
+    this.stopUnknownRetryTimer();
+    this.authStatus = 'REVOKED';
+    this.events.onAuthStatusChange?.('REVOKED', { code, reason });
+    if (!this.identityRevokedRecorded) {
+      this.identityRevokedRecorded = true;
+      await this.telemetry.recordEvent('identity_revoked', { code, reason });
+    }
+  }
+
+  async syncManifest(isRetry = false): Promise<boolean> {
     if (this.downloading) return false;
     this.downloading = true;
 
@@ -93,6 +169,7 @@ export class SyncEngine {
       }
 
       if (res.status === 304) {
+        this.markAuthRecovered();
         // Even on 304, ensure all assets are present in local storage
         if (this.activeManifest) {
           await this.ensureAssetsDownloaded(this.activeManifest);
@@ -101,20 +178,76 @@ export class SyncEngine {
         return true;
       }
 
-      if (res.status === 401 || res.status === 404) {
-        let errMsg = `HTTP ${res.status}`;
+      if (res.status === 401 || res.status === 404 || res.status === 409) {
+        let body: any = null;
         try {
-          const body = await res.json();
-          if (body.error) errMsg = body.error;
-        } catch {}
-        this.events.onDeviceUnpaired?.(errMsg);
-        throw new Error(`Device authentication/pairing failed: ${errMsg}`);
+          body = await res.json();
+        } catch {
+          body = null;
+        }
+
+        if (body?.code === 'invalid_token') {
+          this.consecutiveInvalidTokenCount += 1;
+        } else {
+          this.consecutiveInvalidTokenCount = 0;
+        }
+
+        const classified = classifyAuthFailure({
+          status: res.status,
+          body,
+          consecutiveInvalidTokenCount: this.consecutiveInvalidTokenCount
+        });
+
+        // 1. clock_skew / nonce_reused -> update clock (if clock_skew) and retry ONCE
+        if (classified.verdict === 'retry_now') {
+          if (classified.code === 'clock_skew' && this.clock && classified.serverTimeMs) {
+            this.clock.updateFromServerTime(classified.serverTimeMs, reqStartRaw, resEndRaw);
+            await this.clock.persistAnchor(this.storage);
+          }
+          this.downloading = false;
+          if (!isRetry) {
+            return this.syncManifest(true);
+          }
+          // Already retried once -> treat as transient (keep cached playback, preserve identity)
+          return false;
+        }
+
+        // 2. device_not_found / device_not_paired / 3x invalid_token -> IDENTITY_UNKNOWN
+        if (classified.verdict === 'unknown_device') {
+          this.authStatus = 'IDENTITY_UNKNOWN';
+          this.scheduleUnknownRetry();
+          this.events.onAuthStatusChange?.('IDENTITY_UNKNOWN', {
+            code: classified.code,
+            reason: classified.reason
+          });
+          if (!this.identityUnknownRecorded) {
+            this.identityUnknownRecorded = true;
+            await this.telemetry.recordEvent('identity_unknown', {
+              code: classified.code,
+              reason: classified.reason
+            });
+          }
+          this.downloading = false;
+          return false;
+        }
+
+        // 3. device_revoked -> REVOKED (stop playback, neutral screen, preserve identity)
+        if (classified.verdict === 'revoked') {
+          await this.handleRevoked(classified.reason, classified.code);
+          this.downloading = false;
+          return false;
+        }
+
+        // 4. transient (including 401 without code, bad_signature, bad_request_auth, <3 invalid_token)
+        this.downloading = false;
+        return false;
       }
 
       if (res.status !== 200) {
         throw new Error(`Failed to fetch manifest: HTTP ${res.status}`);
       }
 
+      this.markAuthRecovered();
       const manifest: Manifest = await res.json();
 
       // 1. Verify Manifest ES256 Signature
