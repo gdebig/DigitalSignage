@@ -23,6 +23,7 @@ export interface PlayerConfig {
   deviceToken?: string;
   pinVerifier?: PinVerifier | null;
   commandCallbacks?: import('./command.js').CommandCallbacks;
+  nowProvider?: () => number;
 }
 
 export class PlayerCore {
@@ -45,7 +46,7 @@ export class PlayerCore {
     public deviceInfo: DeviceInfoAdapter,
     public config: PlayerConfig
   ) {
-    this.clock = new ClockManager();
+    this.clock = new ClockManager(this.config.nowProvider);
     this.signer = new SignerManager(
       this.keyStore,
       this.clock,
@@ -71,6 +72,9 @@ export class PlayerCore {
         },
         onCommand: (cmd) => {
           this.command.executeCommand(cmd);
+        },
+        onServerTimeSync: () => {
+          this.clock.persistAnchor(this.storage).catch(() => {});
         }
       }
     );
@@ -108,7 +112,8 @@ export class PlayerCore {
         onDeviceUnpaired: (reason: string) => {
           this.onDeviceUnpairedHandler?.(reason);
         }
-      }
+      },
+      this.clock
     );
 
     this.scheduler = new Scheduler(this.clock, {
@@ -200,6 +205,9 @@ export class PlayerCore {
 
   async start() {
     await this.clock.loadAnchor(this.storage);
+    // N0-2 / Kontrak §10.6: bootstrap jam dari GET /healthz sebelum request bertanda tangan pertama
+    await this.clock.bootstrapFromHealthz(this.config.serverUrl, this.net, this.storage);
+    this.clock.startPeriodicAnchorPersistence(this.storage, 60_000);
     await this.lock.loadState();
     await this.telemetry.init();
     await this.sync.init();
@@ -210,6 +218,7 @@ export class PlayerCore {
   }
 
   stop() {
+    this.clock.stopPeriodicAnchorPersistence();
     this.scheduler.stop();
     this.telemetry.stop();
     this.connection.stop();

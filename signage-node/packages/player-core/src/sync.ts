@@ -7,6 +7,7 @@ import {
   type ManifestAsset
 } from '@signage/protocol';
 import type { NetAdapter, StorageAdapter } from './adapters.js';
+import type { ClockManager } from './clock.js';
 import type { SignerManager } from './signer.js';
 import type { TelemetryManager } from './telemetry.js';
 
@@ -27,7 +28,8 @@ export class SyncEngine {
     private signer: SignerManager,
     private telemetry: TelemetryManager,
     private serverUrl: string,
-    private events: SyncEvents = {}
+    private events: SyncEvents = {},
+    private clock?: ClockManager
   ) {}
 
   async init() {
@@ -73,10 +75,22 @@ export class SyncEngine {
         headers['If-None-Match'] = this.currentEtag;
       }
 
+      const reqStartRaw = this.clock ? this.clock.getRawNowMs() : Date.now();
       const res = await this.net.fetch(`${this.serverUrl}${path}`, {
         method: 'GET',
         headers
       });
+      const resEndRaw = this.clock ? this.clock.getRawNowMs() : Date.now();
+
+      // N0-2: Sync clock and persist clock_anchor from X-Server-Time header on every sync response
+      if (this.clock) {
+        const rawServerTime = res.headers?.['x-server-time'] ?? res.headers?.['X-Server-Time'];
+        const serverTimeMs = rawServerTime !== undefined ? Number(rawServerTime) : NaN;
+        if (Number.isFinite(serverTimeMs) && serverTimeMs > 0) {
+          this.clock.updateFromServerTime(serverTimeMs, reqStartRaw, resEndRaw);
+          await this.clock.persistAnchor(this.storage);
+        }
+      }
 
       if (res.status === 304) {
         // Even on 304, ensure all assets are present in local storage

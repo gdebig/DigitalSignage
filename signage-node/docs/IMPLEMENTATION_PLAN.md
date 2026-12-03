@@ -65,10 +65,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Perbarui `tools/server-sim/src/index.ts` menambahkan `parseServerSimArgs()`, opsi `fault` + `setFault()`, endpoint `GET /healthz`, preHandler injeksi galat §3 pada rute `/api/v1/player/*`, dan binding default loopback `127.0.0.1` pada mode CLI.
     4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node` (dan pastikan paritas dengan `signage-server`), tandai `[x]`, dan commit `N0-1`.
 
-- [ ] **N0-2 Jam andal** (N-07; `packages/player-core/src/clock.ts`, `connection.ts`, `sync.ts`, `apps/web/src/main.ts`)
+- [x] **N0-2 Jam andal** (N-07; `packages/player-core/src/clock.ts`, `connection.ts`, `sync.ts`, `apps/web/src/main.ts`)
   - `ClockManager`: `bootstrapFromHealthz(serverUrl)`; `persistAnchor()`/`loadAnchor()` lewat `StorageAdapter` (`clock_anchor={server_ms, saved_wall_ms}`); `now() = max(Date.now()+offset, anchor.server_ms)`.
   - Panggil bootstrap sebelum request bertanda tangan pertama sesudah boot; simpan anchor tiap sinkron dan tiap 60 dtk.
   - Selesai bila: uji unit (jam sistem mundur 10 tahun tidak memundurkan `now()`); uji integrasi dengan `server-sim --fault clock_skew` (jam node +1 jam) berakhir tersambung.
+  - **Rencana singkat N0-2 (2026-12-03):**
+    1. Tulis uji `packages/player-core/test/clock.test.ts` lebih dulu (TDD Red): (a) uji unit jam sistem mundur 10 tahun tidak memundurkan `clock.now()` sesudah `persistAnchor`/`loadAnchor`; (b) `bootstrapFromHealthz()` membaca `X-Server-Time`/`timestamp` (termasuk status 503), memperbarui offset RTT midpoint, dan menyimpan `clock_anchor` (fail-safe saat offline); (c) persistensi berkala `clock_anchor` tiap 60 dtk; (d) uji integrasi `PlayerCore` dengan jam node +1 jam terhadap `server-sim --fault clock_skew` memanggil `/healthz` sebelum request bertanda tangan pertama dan berakhir tersambung dengan manifest aktif.
+    2. Perbarui `packages/player-core/src/clock.ts` (`now()`, `bootstrapFromHealthz()`, `startPeriodicAnchorPersistence(storage, 60_000)`/`stopPeriodicAnchorPersistence()`), `packages/player-core/src/sync.ts` (sinkronisasi jam & simpan anchor dari `X-Server-Time` tiap sync), `packages/player-core/src/connection.ts` (simpan anchor pada `ack`/`welcome` & samakan satuan `hello.ts` ke detik sesuai Q-01), `packages/player-core/src/player.ts` (bootstrap `/healthz` sebelum request bertanda tangan pertama di `start()`, timer anchor 60 dtk, opsi `nowProvider`), serta `apps/web/src/main.ts` (panggil `guardClock.bootstrapFromHealthz` saat boot bila `serverUrl` tersedia).
+    3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, tandai `[x]`, dan commit `N0-2`.
 
 - [ ] **N0-3 Klasifikasi gagal-auth, hapus penghapusan identitas** (N-02; `sync.ts`, `connection.ts`, `main.ts`)
   - Implementasi `classifyAuthFailure()` (ARCHITECTURE §6). `clock_skew` → perbarui offset, ulangi 1×. `device_not_found`/`device_not_paired` → status `IDENTITY_UNKNOWN`, lencana, coba tiap 60 dtk 24 jam, event `identity_unknown` sekali. `device_revoked` → status `REVOKED`, layar netral. 401 tanpa `code` → `transient`.

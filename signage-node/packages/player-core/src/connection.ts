@@ -19,6 +19,7 @@ export interface ConnectionEvents {
   onManifestChanged?: (manifestVersion: string) => void;
   onCommand?: (payload: CommandPayload) => void;
   onStateChange?: (mode: TransportMode, connected: boolean) => void;
+  onServerTimeSync?: (serverTimeMs: number) => void;
 }
 
 export class ConnectionManager {
@@ -148,14 +149,16 @@ export class ConnectionManager {
   }
 
   private async sendHello() {
-    const ts = this.clock.getCorrectedTimeMs();
-    const nonce = `hello-nonce-${Date.now()}`;
-    const stringToSign = `${this.deviceId}\n${ts}\n${nonce}`;
+    // Q-01: Satuan kanonik hello.ts adalah detik epoch (selaras dengan X-Ts)
+    const tsSec = this.clock.getCorrectedTimeSec();
+    const nowMs = this.clock.getCorrectedTimeMs();
+    const nonce = `hello-nonce-${nowMs}-${Math.random().toString(36).slice(2, 10)}`;
+    const stringToSign = `${this.deviceId}\n${tsSec}\n${nonce}`;
     const sig = await this.signer['keyStore'].signP1363(stringToSign);
 
     const helloPayload: HelloPayload = {
       device_id: this.deviceId,
-      ts,
+      ts: tsSec,
       nonce,
       sig,
       player_version: this.deviceInfo.getAppVersion(),
@@ -167,8 +170,8 @@ export class ConnectionManager {
     const envelope: WsEnvelope<HelloPayload> = {
       v: 1,
       t: 'hello',
-      id: `msg-${Date.now()}`,
-      ts,
+      id: `msg-${nowMs}`,
+      ts: nowMs,
       p: helloPayload
     };
 
@@ -199,8 +202,9 @@ export class ConnectionManager {
         console.warn('Command signature verification failed for:', t);
       }
     } else if (t === 'ack') {
-      if (p?.server_time) {
+      if (typeof p?.server_time === 'number' && Number.isFinite(p.server_time)) {
         this.clock.updateFromServerTime(p.server_time);
+        this.events.onServerTimeSync?.(p.server_time);
       }
     }
   }

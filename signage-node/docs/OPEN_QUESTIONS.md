@@ -2,7 +2,7 @@
 
 Tambahkan pertanyaan di sini alih-alih menebak. Format: `- [ ] Q-nn (tanggal) pertanyaan — dampak — usulan`.
 
-- [ ] Q-01 (2026-12-01) Satuan `hello.ts` (detik atau ms) pada implementasi saat ini? — memengaruhi validasi toleransi di server (S0-3) — periksa `signer.ts`/`connection.ts` dan `realtime/service.ts`, samakan dengan `X-Ts` (detik).
+- [x] Q-01 (2026-12-01) Satuan `hello.ts` (detik atau ms) pada implementasi saat ini? — memengaruhi validasi toleransi di server (S0-3) — periksa `signer.ts`/`connection.ts` dan `realtime/service.ts`, samakan dengan `X-Ts` (detik). *(Diselesaikan di S0-5 & N0-2: `connection.ts` kini mengirim `hello.ts` dalam detik epoch via `getCorrectedTimeSec()`, seragam dengan `X-Ts` dan validasi server.)*
 - [ ] Q-02 (2026-12-01) Perilaku `cmd.restart`: restart proses player atau reboot OS? — dokumentasikan; sediakan `cmd.reboot` terpisah bila perlu — periksa `command.ts`.
 - [ ] Q-03 (2026-12-01) Perintah non-interaktif overlay root pada versi Raspberry Pi OS yang dipakai (`raspi-config nonint enable_overlayfs`?) — N1-9 — verifikasi pada image nyata dan catat di `reports/`.
 - [ ] Q-04 (2026-12-01) Model TV yang dipakai dan dukungan CEC — N2-3 — uji `cec-ctl --list-devices`.

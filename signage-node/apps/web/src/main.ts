@@ -57,9 +57,13 @@ async function bootstrap() {
   const displayContent = document.getElementById('display-content')!;
   const btnReconfigure = document.getElementById('btn-reconfigure');
 
-  // Clock & persistent LockManager + SetupGuard (ND-08 / NF-01 / SEC-T30 / SEC-T31)
+  // Clock & persistent LockManager + SetupGuard (ND-08 / NF-01 / SEC-T30 / SEC-T31 / N0-2)
   const guardClock = new ClockManager();
   await guardClock.loadAnchor(storage);
+  if (savedConfig?.serverUrl) {
+    await guardClock.bootstrapFromHealthz(savedConfig.serverUrl, net, storage);
+  }
+  guardClock.startPeriodicAnchorPersistence(storage, 60_000);
   const guardLock = new LockManager(
     {
       recordEvent: async (kind: string, detail: Record<string, any>) => {
