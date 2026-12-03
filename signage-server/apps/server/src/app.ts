@@ -770,7 +770,11 @@ export function buildApp(config: Config): FastifyInstance {
       const device = (req as any).device;
       const screen = db.getScreenByDeviceId(device.id);
       if (!screen) {
-        reply.status(404).send({ error: 'Device not paired to any active screen' });
+        reply.status(404).send({
+          error: 'Device not paired to any active screen',
+          code: 'device_not_paired',
+          server_time: Date.now()
+        });
         return;
       }
 

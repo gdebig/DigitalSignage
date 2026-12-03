@@ -2,7 +2,9 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import {
   CLOCK_SKEW_TOLERANCE_SECONDS,
   formatRestStringToSign,
-  verifyP1363
+  verifyP1363,
+  type AuthErrorBody,
+  type AuthErrorCode
 } from '@signage/protocol';
 import type { Database } from '../db/database.js';
 import { verifyDeviceToken } from '../security/secrets.js';
@@ -13,6 +15,15 @@ export function createDeviceAuthMiddleware(db: Database) {
     const nowMs = Date.now();
     reply.header('X-Server-Time', nowMs);
 
+    const deny = (status: 401 | 404 | 409, code: AuthErrorCode, error: string) => {
+      const body: AuthErrorBody = {
+        error,
+        code,
+        server_time: nowMs
+      };
+      reply.status(status).send(body);
+    };
+
     const authHeader = req.headers['authorization'];
     const deviceId = req.headers['x-device-id'] as string;
     const tsHeader = req.headers['x-ts'] as string;
@@ -20,44 +31,54 @@ export function createDeviceAuthMiddleware(db: Database) {
     const sig = req.headers['x-sig'] as string;
 
     if (!authHeader || !authHeader.startsWith('Device ') || !deviceId || !tsHeader || !nonce || !sig) {
-      reply.status(401).send({ error: 'Missing required device authentication headers' });
+      deny(401, 'bad_request_auth', 'Missing required device authentication headers');
       return;
     }
 
     const token = authHeader.slice(7).trim();
-    const tsSec = parseInt(tsHeader, 10);
-    if (isNaN(tsSec)) {
-      reply.status(401).send({ error: 'Invalid timestamp header' });
+    if (!token) {
+      deny(401, 'bad_request_auth', 'Missing required device authentication headers');
+      return;
+    }
+
+    const trimmedTs = String(tsHeader).trim();
+    if (!/^\d+$/.test(trimmedTs)) {
+      deny(401, 'bad_request_auth', 'Invalid timestamp header');
+      return;
+    }
+    const tsSec = Number.parseInt(trimmedTs, 10);
+    if (!Number.isSafeInteger(tsSec)) {
+      deny(401, 'bad_request_auth', 'Invalid timestamp header');
       return;
     }
 
     // 1. Clock skew check (±5 minutes)
     const currentSec = Math.floor(nowMs / 1000);
     if (Math.abs(currentSec - tsSec) > CLOCK_SKEW_TOLERANCE_SECONDS) {
-      reply.status(401).send({ error: 'Timestamp outside clock skew tolerance (±5m)' });
+      deny(401, 'clock_skew', 'Timestamp outside clock skew tolerance (±5m)');
       return;
     }
 
     // 2. Fetch device
     const device = db.getDeviceById(deviceId);
     if (!device) {
-      reply.status(401).send({ error: 'Device not found' });
+      deny(401, 'device_not_found', 'Device not found');
       return;
     }
 
     if (device.revoked_at) {
-      reply.status(401).send({ error: 'Device token revoked' });
+      deny(401, 'device_revoked', 'Device token revoked');
       return;
     }
 
     if (!verifyDeviceToken(token, device.token_hash)) {
-      reply.status(401).send({ error: 'Invalid device token' });
+      deny(401, 'invalid_token', 'Invalid device token');
       return;
     }
 
     // 3. Anti-replay nonce check
     if (db.hasNonce(deviceId, nonce)) {
-      reply.status(409).send({ error: 'Nonce already used within tolerance window' });
+      deny(409, 'nonce_reused', 'Nonce already used within tolerance window');
       return;
     }
 
@@ -75,13 +96,13 @@ export function createDeviceAuthMiddleware(db: Database) {
         format: 'jwk'
       });
     } catch {
-      reply.status(401).send({ error: 'Malformed device public key' });
+      deny(401, 'bad_signature', 'Malformed device public key');
       return;
     }
 
     const valid = verifyP1363(publicKeyPemOrObj, stringToSign, sig);
     if (!valid) {
-      reply.status(401).send({ error: 'Invalid cryptographic signature' });
+      deny(401, 'bad_signature', 'Invalid cryptographic signature');
       return;
     }
 

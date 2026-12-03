@@ -2,7 +2,7 @@
 
 Format: `- [ ] Q-nn (tanggal) pertanyaan — dampak — usulan`.
 
-- [ ] Q-01 (2026-12-01) Satuan `hello.ts` (detik atau ms) — validasi toleransi (S0-5) — periksa `HelloPayload` di `packages/protocol` dan klien node; samakan dengan `X-Ts` (detik).
+- [x] Q-01 (2026-12-01) Satuan `hello.ts` (detik atau ms) — validasi toleransi (S0-5) — periksa `HelloPayload` di `packages/protocol` dan klien node; samakan dengan `X-Ts` (detik). *(Diselesaikan di S0-5: satuan kanonik `hello.ts` adalah detik epoch sama dengan `X-Ts`; server menormalisasi nilai `>= 1e12` agar klien `signage-node` lama yang masih mengirim ms tetap kompatibel hingga pembaruan `N0-4`.)*
 - [ ] Q-02 (2026-12-01) Apakah `db/schema.sql` selaras dengan `db/types.ts`? — S1-2 — bandingkan sebelum membuat migrasi 0001.
 - [ ] Q-03 (2026-12-01) Rute CMS/admin di `app.ts` (auth, users, groups, playlists, darurat/persetujuan/freeze) belum diaudit — periksa pemeriksaan role, CSRF, TOTP, Argon2id (aturan #5).
 - [ ] Q-04 (2026-12-01) Apakah `updates/service.ts` sudah memverifikasi/menyajikan tanda tangan minisign? — S2-2.

@@ -3,10 +3,11 @@ import type { Database } from '../db/database.js';
 import type { KeyService } from '../keys/service.js';
 import type { ManifestService } from '../manifest/service.js';
 import {
+  CLOCK_SKEW_TOLERANCE_SECONDS,
+  HEARTBEAT_INTERVAL_SECONDS,
   HELLO_TIMEOUT_SECONDS,
   WS_PING_INTERVAL_SECONDS,
   OFFLINE_THRESHOLD_SECONDS,
-  formatRestStringToSign,
   verifyP1363,
   type WsEnvelope,
   type HelloPayload,
@@ -121,24 +122,66 @@ export class RealtimeService {
 
     if (t === 'hello') {
       const hello = p as HelloPayload;
+      if (
+        !hello ||
+        typeof hello.device_id !== 'string' ||
+        !hello.device_id ||
+        typeof hello.nonce !== 'string' ||
+        !hello.nonce ||
+        typeof hello.sig !== 'string' ||
+        !hello.sig ||
+        typeof hello.ts !== 'number' ||
+        !Number.isFinite(hello.ts) ||
+        hello.ts <= 0
+      ) {
+        ws.close(1008, 'Invalid hello payload');
+        return;
+      }
+
+      // S0-5 / Q-01: Validasi toleransi jam |now - ts| <= ±5 menit.
+      // Satuan kanonik hello.ts adalah detik epoch (sama dengan X-Ts);
+      // normalisasi nilai >= 1e12 dari klien lama yang mengirim epoch ms.
+      const now = Date.now();
+      const currentSec = Math.floor(now / 1000);
+      const helloTsSec =
+        hello.ts >= 1_000_000_000_000 ? Math.floor(hello.ts / 1000) : Math.floor(hello.ts);
+      if (Math.abs(currentSec - helloTsSec) > CLOCK_SKEW_TOLERANCE_SECONDS) {
+        ws.close(1008, 'clock_skew');
+        return;
+      }
+
       const device = this.db.getDeviceById(hello.device_id);
       if (!device || device.revoked_at) {
         ws.close(1008, 'Device not found or revoked');
         return;
       }
 
+      // S0-5: Anti-replay nonce check
+      if (this.db.hasNonce(device.id, hello.nonce)) {
+        ws.close(1008, 'nonce_reused');
+        return;
+      }
+
       // Verify hello signature
       const stringToSign = `${hello.device_id}\n${hello.ts}\n${hello.nonce}`;
-      const pubKey = createPublicKey({ key: device.public_key as any, format: 'jwk' });
+      let pubKey: ReturnType<typeof createPublicKey>;
+      try {
+        pubKey = createPublicKey({ key: device.public_key as any, format: 'jwk' });
+      } catch {
+        ws.close(1008, 'Invalid device public key');
+        return;
+      }
       const valid = verifyP1363(pubKey, stringToSign, hello.sig);
       if (!valid) {
         ws.close(1008, 'Invalid hello signature');
         return;
       }
 
+      // S0-5: Record hello nonce for anti-replay within tolerance window
+      this.db.saveNonce(device.id, hello.nonce, now + CLOCK_SKEW_TOLERANCE_SECONDS * 1000);
+
       // Link to screen if paired
       const screen = this.db.getScreenByDeviceId(device.id);
-      const now = Date.now();
       if (screen) {
         screen.status = 'playing';
         screen.last_heartbeat_at = now;
@@ -217,8 +260,13 @@ export class RealtimeService {
         client.pingTimer.unref();
       }
 
-      // Send welcome response
+      // Send welcome response (S0-5: heartbeat_s from screen.policy.heartbeat_s)
       const manifest = screen ? this.manifestService.buildManifestForScreen(screen) : null;
+      const policyHeartbeatS = screen?.policy?.heartbeat_s;
+      const heartbeatS =
+        typeof policyHeartbeatS === 'number' && Number.isFinite(policyHeartbeatS) && policyHeartbeatS > 0
+          ? policyHeartbeatS
+          : HEARTBEAT_INTERVAL_SECONDS;
       ws.send(
         JSON.stringify({
           v: 1,
@@ -227,7 +275,7 @@ export class RealtimeService {
           ts: Date.now(),
           p: {
             server_time: Date.now(),
-            heartbeat_s: 30,
+            heartbeat_s: heartbeatS,
             manifest_version: manifest ? manifest.version : ''
           }
         })
