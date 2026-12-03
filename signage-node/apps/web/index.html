@@ -5,35 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Digital Signage Player</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📺</text></svg>">
-    <script>
-      // Filter out noisy unhandled promise rejections originating from third-party browser extensions
-      window.addEventListener('unhandledrejection', function(event) {
-        if (event.reason) {
-          var msg = event.reason.message || String(event.reason);
-          if (
-            msg.indexOf('Could not establish connection') !== -1 ||
-            msg.indexOf('Receiving end does not exist') !== -1 ||
-            msg.indexOf('message channel closed') !== -1 ||
-            msg.indexOf('Slow network is detected') !== -1
-          ) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-          }
-        }
-      });
-      window.addEventListener('error', function(event) {
-        if (event.message) {
-          if (
-            event.message.indexOf('Could not establish connection') !== -1 ||
-            event.message.indexOf('Receiving end does not exist') !== -1 ||
-            event.message.indexOf('message channel closed') !== -1
-          ) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-          }
-        }
-      });
-    </script>
     <style>
       * { box-sizing: border-box; margin: 0; padding: 0; }
       body, html {
@@ -51,11 +22,11 @@
         align-items: center;
         justify-content: center;
       }
-      #setup-overlay, #pin-overlay {
+      #setup-overlay {
         position: fixed;
         inset: 0;
         background: rgba(15, 23, 42, 0.95);
-        display: flex;
+        display: none;
         flex-direction: column;
         align-items: center;
         justify-content: center;
@@ -66,7 +37,8 @@
         border: 1px solid #334155;
         border-radius: 8px;
         padding: 2rem;
-        width: 380px;
+        width: 400px;
+        max-width: 92vw;
         text-align: center;
       }
       .code-display {
@@ -76,7 +48,7 @@
         font-weight: bold;
         margin: 1.5rem 0;
       }
-      input, button {
+      input[type="text"], input[type="password"], button {
         width: 100%;
         padding: 0.75rem;
         border-radius: 4px;
@@ -96,7 +68,7 @@
         opacity: 0.6;
         cursor: not-allowed;
       }
-      #setup-error {
+      .error-box {
         display: none;
         background: #450a0a;
         color: #fca5a5;
@@ -108,6 +80,18 @@
         text-align: left;
         line-height: 1.4;
       }
+      .fp-box {
+        background: #0f172a;
+        border: 1px solid #334155;
+        border-radius: 4px;
+        padding: 0.5rem 0.65rem;
+        font-family: monospace;
+        font-size: 0.72rem;
+        color: #94a3b8;
+        word-break: break-all;
+        margin-bottom: 1rem;
+        text-align: left;
+      }
       @keyframes spin {
         to { transform: rotate(360deg); }
       }
@@ -117,59 +101,13 @@
     <div id="player-viewport">
       <div id="display-content" style="width:100%;height:100%;"></div>
     </div>
-    <div id="audio-unmute-badge" style="display:none;position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:9500;background:rgba(15,23,42,0.92);border:1px solid #38bdf8;box-shadow:0 10px 25px -5px rgba(0,0,0,0.5), 0 0 15px rgba(56,189,248,0.3);color:#f8fafc;padding:10px 20px;border-radius:30px;font-size:14px;cursor:pointer;display:none;align-items:center;gap:10px;animation:pulse 2s infinite;">
+    <div id="audio-unmute-badge" style="display:none;position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:9500;background:rgba(15,23,42,0.92);border:1px solid #38bdf8;box-shadow:0 10px 25px -5px rgba(0,0,0,0.5), 0 0 15px rgba(56,189,248,0.3);color:#f8fafc;padding:10px 20px;border-radius:30px;font-size:14px;cursor:pointer;align-items:center;gap:10px;">
       <span style="font-size:18px;">🔊</span>
       <span>Klik di mana saja untuk mengaktifkan audio layar</span>
     </div>
-    <button id="btn-reconfigure" style="position:fixed;bottom:12px;right:12px;z-index:9000;padding:6px 14px;background:rgba(15,23,42,0.75);color:#94a3b8;border:1px solid #334155;border-radius:6px;font-size:12px;cursor:pointer;opacity:0.4;transition:opacity 0.2s;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.4'">⚙️ Setup Layar</button>
-    <div id="setup-overlay">
-      <!-- FORM CARD -->
-      <div id="setup-form-card" class="card">
-        <h2 style="color:#38bdf8; margin-bottom:1.25rem;">Setup Layar Signage</h2>
-
-        <div style="text-align: left; margin-bottom: 0.85rem;">
-          <label for="setup-server-url" style="display:block; font-size:0.85rem; color:#94a3b8; margin-bottom:0.35rem; font-weight: 500;">
-            URL Server CMS
-          </label>
-          <input type="text" id="setup-server-url" placeholder="http://localhost:3000" value="http://localhost:3000" style="margin-bottom:0;" />
-        </div>
-
-        <div style="text-align: left; margin-bottom: 0.85rem;">
-          <label for="setup-node-name" style="display:block; font-size:0.85rem; color:#94a3b8; margin-bottom:0.35rem; font-weight: 500;">
-            Nama Layar Monitor
-          </label>
-          <input type="text" id="setup-node-name" placeholder="Nama Layar (misal: Lobby-01)" value="Layar-01" style="margin-bottom:0;" />
-        </div>
-
-        <div style="text-align: left; margin-bottom: 1.25rem;">
-          <label for="setup-pin" style="display:block; font-size:0.85rem; color:#94a3b8; margin-bottom:0.35rem; font-weight: 500;">
-            PIN Keamanan (Minimal 6 Digit)
-          </label>
-          <input type="password" id="setup-pin" placeholder="PIN Keluar (min 6 digit)" value="123456" style="margin-bottom:0;" />
-        </div>
-
-        <div id="setup-error"></div>
-        <button id="btn-start-setup">Mulai Pasangkan Layar</button>
-        <button id="btn-cancel-setup" type="button" style="display:none; background:#334155; color:#fff; font-size:0.9rem; padding:0.65rem; margin-top:0.25rem;">
-          ✕ Batal & Kembali ke Layar Signage
-        </button>
-      </div>
-
-      <!-- PAIRING CODE CARD -->
-      <div id="setup-code-card" class="card" style="display:none;">
-        <h2 style="color:#38bdf8;">Kode Pairing Layar</h2>
-        <p style="color:#94a3b8; margin-top:0.5rem; font-size:0.9rem;">
-          Masukkan kode ini pada CMS Admin (<span id="code-server-url-display" style="color:#38bdf8;">http://localhost:3000</span>):
-        </p>
-        <div id="display-pairing-code" class="code-display">------</div>
-        <p style="font-size:0.85rem; color:#94a3b8;">Menunggu konfirmasi admin di CMS...</p>
-        <div style="margin-top:1.25rem;">
-          <div style="display:inline-block; width:16px; height:16px; border:2px solid #38bdf8; border-top-color:transparent; border-radius:50%; animation:spin 1s linear infinite; vertical-align:middle;"></div>
-          <span style="font-size:0.85rem; color:#38bdf8; margin-left:0.5rem; vertical-align:middle;">Menunggu persetujuan...</span>
-        </div>
-        <button id="btn-cancel-pairing" style="background:#334155;color:#fff;margin-top:1.5rem;padding:0.6rem;font-size:0.85rem;">Batal / Buat Kode Baru</button>
-      </div>
-    </div>
+    <button id="btn-reconfigure" style="position:fixed;bottom:12px;right:12px;z-index:9000;width:auto;margin:0;padding:6px 14px;background:rgba(15,23,42,0.75);color:#94a3b8;border:1px solid #334155;border-radius:6px;font-size:12px;cursor:pointer;opacity:0.4;transition:opacity 0.2s;">⚙️ Setup Layar</button>
+    <!-- ND-08 / SEC-T30: Kontainer kosong; formulir setup TIDAK dirender statis dan hanya dibuat setelah PIN benar -->
+    <div id="setup-overlay"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

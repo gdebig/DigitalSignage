@@ -13,7 +13,7 @@ import { Scheduler } from './scheduler.js';
 import { CommandHandler } from './command.js';
 import { LockManager } from './lock.js';
 import { Renderer } from './renderer.js';
-import type { Manifest, ManifestItem, NodeState } from '@signage/protocol';
+import type { Manifest, ManifestItem, NodeState, PinVerifier } from '@signage/protocol';
 
 export interface PlayerConfig {
   serverUrl: string;
@@ -21,6 +21,7 @@ export interface PlayerConfig {
   nodeName: string;
   deviceId?: string;
   deviceToken?: string;
+  pinVerifier?: PinVerifier | null;
   commandCallbacks?: import('./command.js').CommandCallbacks;
 }
 
@@ -62,6 +63,7 @@ export class PlayerCore {
       {
         onWelcome: (welcome) => {
           this.clock.updateFromServerTime(welcome.server_time);
+          this.clock.persistAnchor(this.storage).catch(() => {});
           this.sync.syncManifest();
         },
         onManifestChanged: () => {
@@ -178,7 +180,11 @@ export class PlayerCore {
       onMigrate: this.config.commandCallbacks?.onMigrate
     });
 
-    this.lock = new LockManager(this.telemetry);
+    this.lock = new LockManager(this.telemetry, this.storage, this.clock);
+    if (this.config.pinVerifier) {
+      this.lock.setPinVerifier(this.config.pinVerifier);
+    }
+    this.lock.setRequirePin(Boolean(this.config.deviceId && this.config.deviceToken));
   }
 
   private onItemChangeHandler?: (item: ManifestItem | null, remainingSec: number) => void;
@@ -193,6 +199,8 @@ export class PlayerCore {
   }
 
   async start() {
+    await this.clock.loadAnchor(this.storage);
+    await this.lock.loadState();
     await this.telemetry.init();
     await this.sync.init();
     this.scheduler.start();

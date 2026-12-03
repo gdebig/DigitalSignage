@@ -1,13 +1,44 @@
 import {
   PlayerCore,
-  LockManager
+  LockManager,
+  ClockManager,
+  SetupGuard
 } from '@signage/player-core';
+import { hashSha256Hex, type PinVerifier } from '@signage/protocol';
 import {
   WebNetAdapter,
   WebKeyStoreAdapter,
   WebStorageAdapter,
   WebDeviceInfoAdapter
 } from './adapters/web.ts';
+
+// Filter noisy unhandled promise rejections from third-party browser extensions
+window.addEventListener('unhandledrejection', (event) => {
+  if (event.reason) {
+    const msg = (event.reason as { message?: string }).message || String(event.reason);
+    if (
+      msg.includes('Could not establish connection') ||
+      msg.includes('Receiving end does not exist') ||
+      msg.includes('message channel closed') ||
+      msg.includes('Slow network is detected')
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }
+});
+
+window.addEventListener('error', (event) => {
+  if (
+    event.message &&
+    (event.message.includes('Could not establish connection') ||
+      event.message.includes('Receiving end does not exist') ||
+      event.message.includes('message channel closed'))
+  ) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+});
 
 async function bootstrap() {
   const net = new WebNetAdapter();
@@ -17,24 +48,48 @@ async function bootstrap() {
   const deviceInfo = new WebDeviceInfoAdapter();
 
   const savedConfigStr = await storage.getItem('player_config');
-  let savedConfig = savedConfigStr ? JSON.parse(savedConfigStr) : null;
+  let savedConfig: any = savedConfigStr ? JSON.parse(savedConfigStr) : null;
 
   const setupOverlay = document.getElementById('setup-overlay')!;
-  const setupFormCard = document.getElementById('setup-form-card')!;
-  const setupCodeCard = document.getElementById('setup-code-card')!;
   const displayContent = document.getElementById('display-content')!;
-  const btnStartSetup = document.getElementById('btn-start-setup') as HTMLButtonElement;
-  const btnCancelSetup = document.getElementById('btn-cancel-setup') as HTMLButtonElement | null;
-  const btnCancelPairing = document.getElementById('btn-cancel-pairing') as HTMLButtonElement;
   const btnReconfigure = document.getElementById('btn-reconfigure');
-  const errorEl = document.getElementById('setup-error')!;
-  const displayPairingCode = document.getElementById('display-pairing-code')!;
-  const codeServerUrlDisplay = document.getElementById('code-server-url-display')!;
+
+  // Clock & persistent LockManager + SetupGuard (ND-08 / NF-01 / SEC-T30 / SEC-T31)
+  const guardClock = new ClockManager();
+  await guardClock.loadAnchor(storage);
+  const guardLock = new LockManager(
+    {
+      recordEvent: async (kind: string, detail: Record<string, any>) => {
+        if (activePlayer) {
+          await activePlayer.telemetry.recordEvent(kind, detail);
+        }
+      }
+    } as any,
+    storage,
+    guardClock
+  );
+  await guardLock.loadState();
+
+  const isInitiallyPaired = Boolean(savedConfig && savedConfig.deviceId && savedConfig.deviceToken);
+  if (savedConfig?.pinVerifier) {
+    guardLock.setPinVerifier(savedConfig.pinVerifier as PinVerifier);
+  }
+  guardLock.setRequirePin(isInitiallyPaired);
+
+  const setupGuard = new SetupGuard(guardLock, isInitiallyPaired);
 
   let activePlayer: PlayerCore | null = null;
   let isPollingPairing = false;
   let pollAborted = false;
   let isStartingPlayer = false;
+  let deviceKeyFingerprint = '';
+
+  try {
+    const pubJwk = await keyStore.getPublicKeyJwk();
+    deviceKeyFingerprint = hashSha256Hex(JSON.stringify(pubJwk)).slice(0, 24).toUpperCase();
+  } catch {
+    deviceKeyFingerprint = 'N/A';
+  }
 
   function stopActivePlayer() {
     if (activePlayer) {
@@ -53,53 +108,393 @@ async function bootstrap() {
     isPollingPairing = false;
   }
 
-  function showFormView(errorMessage?: string) {
-    stopActivePolling();
-    setupFormCard.style.display = 'block';
-    setupCodeCard.style.display = 'none';
-    setupOverlay.style.display = 'flex';
-
-    if (btnCancelSetup) {
-      // Tampilkan tombol batal jika layar sudah pernah dipasangkan / memiliki konfigurasi tersimpan
-      btnCancelSetup.style.display = (savedConfig && savedConfig.deviceId) ? 'block' : 'none';
-    }
-
-    btnStartSetup.innerText = 'Mulai Pasangkan Layar';
-    btnStartSetup.removeAttribute('disabled');
-
-    if (errorMessage) {
-      errorEl.textContent = errorMessage;
-      errorEl.style.display = 'block';
-    } else {
-      errorEl.style.display = 'none';
-    }
-  }
-
   function returnToSignagePlayback() {
-    if (savedConfig && savedConfig.deviceId) {
+    if (savedConfig && savedConfig.deviceId && savedConfig.deviceToken) {
       stopActivePolling();
-      setupOverlay.style.display = 'none';
+      setupGuard.cancelToPlayback();
+      renderOverlay();
       if (!activePlayer) {
         startPlayer(savedConfig);
       }
     }
   }
 
-  if (btnCancelSetup) {
-    btnCancelSetup.onclick = () => {
-      returnToSignagePlayback();
-    };
+  function createTextEl(tag: string, text: string, styles?: Record<string, string>): HTMLElement {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (styles) Object.assign(el.style, styles);
+    return el;
   }
 
-  function showCodeView(code: string, serverUrl: string) {
-    setupFormCard.style.display = 'none';
-    setupCodeCard.style.display = 'block';
-    displayPairingCode.textContent = code;
-    codeServerUrlDisplay.textContent = serverUrl;
+  /**
+   * Merender overlay secara dinamis sesuai status `SetupGuard`:
+   * - `playback`: `#setup-overlay` kosong & tersembunyi (nol elemen formulir di DOM).
+   * - `pin_prompt`: HANYA merender `#pin-prompt-card` (ND-08 / SEC-T30).
+   * - `setup_form`: merender `#setup-form-card` (hanya untuk node belum PAIRED atau setelah PIN valid).
+   * - `pairing_code`: merender `#setup-code-card`.
+   */
+  function renderOverlay(errorMessage?: string, pairingInfo?: { code: string; serverUrl: string }) {
+    setupOverlay.innerHTML = '';
+
+    if (setupGuard.getMode() === 'playback') {
+      setupOverlay.style.display = 'none';
+      return;
+    }
+
     setupOverlay.style.display = 'flex';
+
+    // 1. PIN PROMPT VIEW (PAIRED node MUST pass this before setup form is rendered)
+    if (setupGuard.shouldRenderPinPrompt()) {
+      const card = document.createElement('div');
+      card.id = 'pin-prompt-card';
+      card.className = 'card';
+
+      card.appendChild(createTextEl('h2', 'Verifikasi PIN Keamanan', { color: '#38bdf8', marginBottom: '0.75rem' }));
+      card.appendChild(
+        createTextEl('p', 'Masukkan PIN layar untuk membuka pengaturan atau keluar kiosk.', {
+          color: '#94a3b8',
+          fontSize: '0.85rem',
+          marginBottom: '1.25rem'
+        })
+      );
+
+      const pinInput = document.createElement('input');
+      pinInput.type = 'password';
+      pinInput.id = 'pin-prompt-input';
+      pinInput.placeholder = 'Masukkan PIN (min 6 digit)';
+      pinInput.autocomplete = 'off';
+      card.appendChild(pinInput);
+
+      const pinError = document.createElement('div');
+      pinError.id = 'pin-prompt-error';
+      pinError.className = 'error-box';
+      if (guardLock.isLockedOut()) {
+        const rem = guardLock.getLockoutRemainingSeconds();
+        pinError.textContent = `Terlalu banyak percobaan PIN salah. Terkunci selama ${rem} detik.`;
+        pinError.style.display = 'block';
+      } else if (errorMessage) {
+        pinError.textContent = errorMessage;
+        pinError.style.display = 'block';
+      }
+      card.appendChild(pinError);
+
+      const btnVerify = document.createElement('button');
+      btnVerify.id = 'btn-verify-pin';
+      btnVerify.type = 'button';
+      btnVerify.textContent = 'Buka Pengaturan';
+      if (guardLock.isLockedOut()) {
+        btnVerify.disabled = true;
+      }
+
+      const handlePinSubmit = async () => {
+        if (guardLock.isLockedOut()) {
+          const rem = guardLock.getLockoutRemainingSeconds();
+          pinError.textContent = `Terkunci. Coba lagi dalam ${rem} detik.`;
+          pinError.style.display = 'block';
+          btnVerify.disabled = true;
+          return;
+        }
+        const val = pinInput.value.trim();
+        if (!val) {
+          pinError.textContent = 'PIN wajib diisi.';
+          pinError.style.display = 'block';
+          return;
+        }
+        btnVerify.disabled = true;
+        btnVerify.textContent = 'Memverifikasi PIN...';
+        const res = await setupGuard.submitPin(val);
+        if (res.unlocked) {
+          renderOverlay();
+        } else if (res.lockedOut) {
+          renderOverlay(`PIN salah. Layar terkunci selama ${res.remainingSeconds} detik.`);
+        } else {
+          renderOverlay(`PIN tidak valid (percobaan gagal: ${res.failedAttempts}/5).`);
+        }
+      };
+
+      btnVerify.onclick = handlePinSubmit;
+      pinInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          handlePinSubmit();
+        }
+      });
+      card.appendChild(btnVerify);
+
+      const btnCancelPin = document.createElement('button');
+      btnCancelPin.id = 'btn-cancel-pin';
+      btnCancelPin.type = 'button';
+      btnCancelPin.textContent = '✕ Batal & Kembali ke Layar Signage';
+      Object.assign(btnCancelPin.style, {
+        background: '#334155',
+        color: '#fff',
+        fontSize: '0.9rem',
+        padding: '0.65rem',
+        marginTop: '0.25rem'
+      });
+      btnCancelPin.onclick = () => returnToSignagePlayback();
+      card.appendChild(btnCancelPin);
+
+      setupOverlay.appendChild(card);
+      pinInput.focus();
+      return;
+    }
+
+    // 2. PAIRING CODE VIEW
+    if (setupGuard.shouldRenderPairingCode() && pairingInfo) {
+      const card = document.createElement('div');
+      card.id = 'setup-code-card';
+      card.className = 'card';
+
+      card.appendChild(createTextEl('h2', 'Kode Pairing Layar', { color: '#38bdf8' }));
+      card.appendChild(
+        createTextEl('p', `Masukkan kode ini pada CMS Admin (${pairingInfo.serverUrl}):`, {
+          color: '#94a3b8',
+          marginTop: '0.5rem',
+          fontSize: '0.9rem'
+        })
+      );
+      const codeEl = createTextEl('div', pairingInfo.code);
+      codeEl.id = 'display-pairing-code';
+      codeEl.className = 'code-display';
+      card.appendChild(codeEl);
+
+      const fpEl = createTextEl('div', `Sidik Jari Kunci Perangkat: ${deviceKeyFingerprint}`);
+      fpEl.className = 'fp-box';
+      card.appendChild(fpEl);
+
+      card.appendChild(
+        createTextEl('p', 'Menunggu konfirmasi admin di CMS...', {
+          fontSize: '0.85rem',
+          color: '#94a3b8',
+          marginBottom: '1rem'
+        })
+      );
+
+      const btnCancelPairing = document.createElement('button');
+      btnCancelPairing.id = 'btn-cancel-pairing';
+      btnCancelPairing.type = 'button';
+      btnCancelPairing.textContent = 'Batal / Buat Kode Baru';
+      Object.assign(btnCancelPairing.style, {
+        background: '#334155',
+        color: '#fff',
+        padding: '0.6rem',
+        fontSize: '0.85rem'
+      });
+      btnCancelPairing.onclick = () => {
+        stopActivePolling();
+        setupGuard.requestOpenSetup();
+        if (setupGuard.getIsPaired()) {
+          // Kembali ke form yang sudah terverifikasi PIN hanya jika tidak sedang dikunci
+          returnToSignagePlayback();
+        } else {
+          renderOverlay();
+        }
+      };
+      card.appendChild(btnCancelPairing);
+
+      setupOverlay.appendChild(card);
+      return;
+    }
+
+    // 3. SETUP FORM VIEW (ONLY mounted when unpaired OR after SetupGuard verified PIN)
+    if (setupGuard.shouldRenderSetupForm()) {
+      const card = document.createElement('div');
+      card.id = 'setup-form-card';
+      card.className = 'card';
+
+      card.appendChild(createTextEl('h2', 'Setup Layar Signage', { color: '#38bdf8', marginBottom: '1rem' }));
+
+      const fpBox = createTextEl('div', `Sidik Jari Kunci Perangkat: ${deviceKeyFingerprint}`);
+      fpBox.className = 'fp-box';
+      card.appendChild(fpBox);
+
+      const urlLabel = createTextEl('label', 'URL Server CMS', {
+        display: 'block',
+        textAlign: 'left',
+        fontSize: '0.85rem',
+        color: '#94a3b8',
+        marginBottom: '0.35rem'
+      });
+      card.appendChild(urlLabel);
+      const urlInput = document.createElement('input');
+      urlInput.type = 'text';
+      urlInput.id = 'setup-server-url';
+      urlInput.placeholder = 'https://signage.local';
+      urlInput.value = savedConfig?.serverUrl || '';
+      card.appendChild(urlInput);
+
+      const nameLabel = createTextEl('label', 'Nama Layar Monitor', {
+        display: 'block',
+        textAlign: 'left',
+        fontSize: '0.85rem',
+        color: '#94a3b8',
+        marginBottom: '0.35rem'
+      });
+      card.appendChild(nameLabel);
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.id = 'setup-node-name';
+      nameInput.placeholder = 'Nama Layar (misal: Lobby-01)';
+      nameInput.value = savedConfig?.nodeName || 'Layar-01';
+      card.appendChild(nameInput);
+
+      const pinLabel = createTextEl('label', 'PIN Keamanan (Minimal 6 Digit)', {
+        display: 'block',
+        textAlign: 'left',
+        fontSize: '0.85rem',
+        color: '#94a3b8',
+        marginBottom: '0.35rem'
+      });
+      card.appendChild(pinLabel);
+      const pinInput = document.createElement('input');
+      pinInput.type = 'password';
+      pinInput.id = 'setup-pin';
+      pinInput.placeholder = 'PIN Keluar (min 6 digit)';
+      pinInput.autocomplete = 'new-password';
+      card.appendChild(pinInput);
+
+      let confirmCheckbox: HTMLInputElement | null = null;
+      if (setupGuard.getIsPaired()) {
+        const confirmWrap = document.createElement('label');
+        Object.assign(confirmWrap.style, {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.5rem',
+          textAlign: 'left',
+          fontSize: '0.8rem',
+          color: '#fbbf24',
+          marginBottom: '1rem',
+          cursor: 'pointer'
+        });
+        confirmCheckbox = document.createElement('input');
+        confirmCheckbox.type = 'checkbox';
+        confirmCheckbox.id = 'setup-confirm-reconfigure';
+        confirmWrap.appendChild(confirmCheckbox);
+        confirmWrap.appendChild(
+          document.createTextNode('Konfirmasi ganda: saya yakin ingin mengganti server / memasangkan ulang layar ini')
+        );
+        card.appendChild(confirmWrap);
+      }
+
+      const errorEl = document.createElement('div');
+      errorEl.id = 'setup-error';
+      errorEl.className = 'error-box';
+      if (errorMessage) {
+        errorEl.textContent = errorMessage;
+        errorEl.style.display = 'block';
+      }
+      card.appendChild(errorEl);
+
+      const btnStartSetup = document.createElement('button');
+      btnStartSetup.id = 'btn-start-setup';
+      btnStartSetup.type = 'button';
+      btnStartSetup.textContent = 'Mulai Pasangkan Layar';
+      btnStartSetup.onclick = async () => {
+        errorEl.style.display = 'none';
+
+        if (!setupGuard.canApplyServerChange(Boolean(confirmCheckbox?.checked))) {
+          renderOverlay('Centang konfirmasi ganda untuk mengganti server pada layar yang sudah terpasang.');
+          return;
+        }
+
+        let serverUrl = urlInput.value.trim();
+        const nodeName = nameInput.value.trim();
+        const pin = pinInput.value.trim();
+
+        if (!serverUrl) {
+          renderOverlay('URL server tidak boleh kosong!');
+          return;
+        }
+
+        if (!serverUrl.startsWith('http://') && !serverUrl.startsWith('https://')) {
+          serverUrl = `http://${serverUrl}`;
+        }
+        serverUrl = serverUrl.replace(/\/+$/, '');
+
+        if (!nodeName) {
+          renderOverlay('Nama layar tidak boleh kosong!');
+          return;
+        }
+
+        if (pin.length < 6) {
+          renderOverlay('PIN minimal 6 digit!');
+          return;
+        }
+
+        stopActivePlayer();
+        btnStartSetup.textContent = 'Menghubungkan ke server...';
+        btnStartSetup.disabled = true;
+
+        try {
+          const pinVerifier = await LockManager.createVerifier(pin);
+          const pubKeyJwk = await keyStore.getPublicKeyJwk();
+
+          btnStartSetup.textContent = 'Mendaftarkan layar...';
+
+          const regRes = await net.fetch(`${serverUrl}/api/v1/player/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              node_name: nodeName,
+              pin_verifier: pinVerifier,
+              public_key: pubKeyJwk,
+              platform: deviceInfo.getPlatform(),
+              mode: deviceInfo.getMode(),
+              version: deviceInfo.getAppVersion(),
+              capabilities: deviceInfo.getCapabilities()
+            })
+          });
+
+          if (regRes.status !== 201) {
+            let detail = '';
+            try {
+              const body = await regRes.json();
+              if (body.error) detail = `: ${body.error}`;
+            } catch {}
+            renderOverlay(`Pendaftaran gagal (HTTP ${regRes.status})${detail}. Pastikan server aktif.`);
+            return;
+          }
+
+          const regData = await regRes.json();
+          setupGuard.enterPairingCodeView();
+          renderOverlay(undefined, { code: regData.pairing_code, serverUrl });
+
+          pollForPairing(regData.device_id, regData.poll_token, serverUrl, nodeName, pinVerifier);
+        } catch (err: any) {
+          console.error('Setup error:', err);
+          renderOverlay(`Gagal menghubungi server (${serverUrl}): ${err.message || 'Network Error'}`);
+        }
+      };
+      card.appendChild(btnStartSetup);
+
+      if (savedConfig && savedConfig.deviceId && savedConfig.deviceToken) {
+        const btnCancelSetup = document.createElement('button');
+        btnCancelSetup.id = 'btn-cancel-setup';
+        btnCancelSetup.type = 'button';
+        btnCancelSetup.textContent = '✕ Batal & Kembali ke Layar Signage';
+        Object.assign(btnCancelSetup.style, {
+          background: '#334155',
+          color: '#fff',
+          fontSize: '0.9rem',
+          padding: '0.65rem',
+          marginTop: '0.25rem'
+        });
+        btnCancelSetup.onclick = () => returnToSignagePlayback();
+        card.appendChild(btnCancelSetup);
+      }
+
+      setupOverlay.appendChild(card);
+    }
   }
 
-  async function pollForPairing(deviceId: string, pollToken: string, serverUrl: string, nodeName: string) {
+  async function pollForPairing(
+    deviceId: string,
+    pollToken: string,
+    serverUrl: string,
+    nodeName: string,
+    pinVerifier: PinVerifier
+  ) {
     pollAborted = false;
     isPollingPairing = true;
 
@@ -123,15 +518,23 @@ async function bootstrap() {
             nodeName,
             deviceId,
             deviceToken: pollData.device_token,
-            serverSigningKeys: pollData.server_signing_keys
+            serverSigningKeys: pollData.server_signing_keys,
+            pinVerifier
           };
           await storage.setItem('player_config', JSON.stringify(savedConfig));
-          setupOverlay.style.display = 'none';
+          guardLock.setPinVerifier(pinVerifier);
+          setupGuard.setPaired(true);
+          renderOverlay();
           await startPlayer(savedConfig);
           return;
         } else if (pollData.status === 'expired') {
           stopActivePolling();
-          showFormView('Kode pairing telah kedaluwarsa. Silakan buat kode baru.');
+          setupGuard.cancelToPlayback();
+          if (!setupGuard.getIsPaired()) {
+            renderOverlay('Kode pairing telah kedaluwarsa. Silakan buat kode baru.');
+          } else {
+            renderOverlay();
+          }
           return;
         }
       } catch (pollErr) {
@@ -142,118 +545,35 @@ async function bootstrap() {
     }
   }
 
-  if (btnCancelPairing) {
-    btnCancelPairing.onclick = () => {
-      showFormView();
-    };
-  }
-
+  // ND-08: Tombol Setup Layar wajib melewati SetupGuard (prompt PIN pada node PAIRED)
   if (btnReconfigure) {
-    btnReconfigure.onclick = async () => {
-      stopActivePolling();
-      stopActivePlayer();
-      await storage.removeItem('player_config');
-      await keyStore.clearKeys();
-      savedConfig = null;
-      showFormView();
+    btnReconfigure.onclick = () => {
+      setupGuard.requestOpenSetup();
+      renderOverlay();
     };
   }
 
-  // Shortcut Ctrl+S to open / toggle setup overlay
+  // ND-08 / SEC-T30: Pintasan Ctrl+S membuka prompt PIN pada node PAIRED (tidak merender form setup)
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
       e.preventDefault();
-      if (setupOverlay.style.display === 'flex') {
-        if (savedConfig && savedConfig.deviceId) {
+      if (setupGuard.getMode() !== 'playback') {
+        if (savedConfig && savedConfig.deviceId && savedConfig.deviceToken) {
           returnToSignagePlayback();
         }
       } else {
-        showFormView();
+        setupGuard.requestOpenSetup();
+        renderOverlay();
       }
     }
   });
 
   if (savedConfig && savedConfig.deviceId && savedConfig.deviceToken) {
-    setupOverlay.style.display = 'none';
+    renderOverlay();
     startPlayer(savedConfig);
   } else {
-    showFormView();
+    renderOverlay();
   }
-
-  btnStartSetup.onclick = async () => {
-    errorEl.style.display = 'none';
-
-    let serverUrl = (document.getElementById('setup-server-url') as HTMLInputElement).value.trim();
-    const nodeName = (document.getElementById('setup-node-name') as HTMLInputElement).value.trim();
-    const pin = (document.getElementById('setup-pin') as HTMLInputElement).value.trim();
-
-    if (!serverUrl) {
-      showFormView('URL server tidak boleh kosong!');
-      return;
-    }
-
-    if (!serverUrl.startsWith('http://') && !serverUrl.startsWith('https://')) {
-      serverUrl = `http://${serverUrl}`;
-    }
-    serverUrl = serverUrl.replace(/\/+$/, '');
-
-    if (!nodeName) {
-      showFormView('Nama layar tidak boleh kosong!');
-      return;
-    }
-
-    if (pin.length < 6) {
-      showFormView('PIN minimal 6 digit!');
-      return;
-    }
-
-    stopActivePlayer();
-    btnStartSetup.innerText = 'Menghubungkan ke server...';
-    btnStartSetup.setAttribute('disabled', 'true');
-
-    try {
-      const pinVerifier = await LockManager.createVerifier(pin);
-      const pubKeyJwk = await keyStore.getPublicKeyJwk();
-
-      btnStartSetup.innerText = 'Mendaftarkan layar...';
-
-      // 1. POST /api/v1/player/register
-      const regRes = await net.fetch(`${serverUrl}/api/v1/player/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          node_name: nodeName,
-          pin_verifier: pinVerifier,
-          public_key: pubKeyJwk,
-          platform: deviceInfo.getPlatform(),
-          mode: deviceInfo.getMode(),
-          version: deviceInfo.getAppVersion(),
-          capabilities: deviceInfo.getCapabilities()
-        })
-      });
-
-      if (regRes.status !== 201) {
-        let detail = '';
-        try {
-          const body = await regRes.json();
-          if (body.error) detail = `: ${body.error}`;
-        } catch {}
-        showFormView(`Pendaftaran gagal (HTTP ${regRes.status})${detail}. Pastikan server aktif.`);
-        return;
-      }
-
-      const regData = await regRes.json();
-
-      // Show Pairing Code to Technician
-      showCodeView(regData.pairing_code, serverUrl);
-
-      // 2. Poll for Pairing Completion sequentially
-      pollForPairing(regData.device_id, regData.poll_token, serverUrl, nodeName);
-    } catch (err: any) {
-      console.error('Setup error:', err);
-      showFormView(`Gagal menghubungi server (${serverUrl}): ${err.message || 'Network Error'}`);
-    }
-  };
 
   async function captureScreenshot(): Promise<string | null> {
     try {
@@ -289,7 +609,6 @@ async function bootstrap() {
         }
       }
 
-      // Guaranteed fallback: render active snapshot card on canvas
       const canvas = document.createElement('canvas');
       canvas.width = 1280;
       canvas.height = 720;
@@ -321,7 +640,6 @@ async function bootstrap() {
   async function startPlayer(cfg: any) {
     stopActivePlayer();
 
-    // Show immediate visual loading animation
     displayContent.innerHTML = `
       <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%;background:#090d16;color:#94a3b8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;padding:2rem;">
         <div style="width:48px;height:48px;border:3px solid #38bdf8;border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite;margin-bottom:1.5rem;"></div>
@@ -337,20 +655,21 @@ async function bootstrap() {
       ...cfg,
       commandCallbacks: {
         onReload: () => {
-          console.log('[Player] Perintah reload diterima, memuat ulang halaman...');
           window.location.reload();
         },
         onRestart: () => {
-          console.log('[Player] Perintah restart diterima, memuat ulang pemutar...');
           window.location.reload();
         },
         onScreenshot: captureScreenshot,
         onReset: async () => {
-          console.log('[Player] Perintah reset diterima, menghapus sesi...');
           stopActivePlayer();
           await storage.removeItem('player_config');
           await keyStore.clearKeys();
-          showFormView('Layar telah di-reset oleh server CMS.');
+          savedConfig = null;
+          guardLock.setPinVerifier(null);
+          setupGuard.setPaired(false);
+          setupGuard.requestOpenSetup();
+          renderOverlay('Layar telah di-reset oleh server CMS.');
         }
       }
     });
@@ -364,7 +683,6 @@ async function bootstrap() {
     let hasUserInteracted = false;
     const audioBadge = document.getElementById('audio-unmute-badge');
 
-    // Track user interaction on window to enable audio unmuting without browser restrictions
     const markInteracted = () => {
       hasUserInteracted = true;
       if (audioBadge) {
@@ -385,12 +703,16 @@ async function bootstrap() {
     }
 
     player.setOnItemChange(async (item: any) => {
-      // Hide setup button once playlist is running successfully
       if (btnReconfigure) {
         btnReconfigure.style.display = 'none';
       }
 
-      // Avoid re-rendering and tearing down identical media elements
+      // Sinkronkan verifier PIN terbaru dari manifest bila tersedia
+      const activeManifest = player.sync.getActiveManifest();
+      if (activeManifest?.pin_verifier) {
+        guardLock.setPinVerifier(activeManifest.pin_verifier);
+      }
+
       const itemId = item ? item.id : null;
       if (itemId !== null && itemId === currentRenderedItemId) {
         return;
@@ -400,22 +722,17 @@ async function bootstrap() {
       const html = await player.renderer.renderItem(item);
       displayContent.innerHTML = html;
 
-      // Handle video autoplay with audio enabled immediately
       const video = displayContent.querySelector('video') as HTMLVideoElement | null;
       if (video) {
         video.volume = 0.8;
-        // Attempt playing with audio first
         video.muted = false;
         const playPromise = video.play();
         if (playPromise !== undefined) {
           playPromise
             .then(() => {
-              // Browser permitted autoplay with sound!
               if (audioBadge) audioBadge.style.display = 'none';
             })
             .catch((err) => {
-              // If browser strictly blocks unmuted autoplay without prior interaction,
-              // immediately fall back to playing muted and show the unmute badge
               if (err.name !== 'AbortError') {
                 video.muted = true;
                 video.play().catch(() => {});
@@ -428,7 +745,6 @@ async function bootstrap() {
       }
     });
 
-    // Prevent screen sleep across all supported browsers (Chrome, Edge, Firefox, Opera, Safari)
     if ('wakeLock' in navigator && (navigator as any).wakeLock) {
       const requestWakeLock = async () => {
         try {
@@ -442,11 +758,16 @@ async function bootstrap() {
     }
 
     player.setOnDeviceUnpaired(async (reason: string) => {
-      console.warn('Layar belum dipasangkan atau server di-reset:', reason);
       stopActivePlayer();
       await storage.removeItem('player_config');
       await keyStore.clearKeys();
-      showFormView(`Layar belum dihubungkan ke server (${reason}). Silakan klik Mulai Pasangkan Layar untuk membuat kode pairing baru.`);
+      savedConfig = null;
+      guardLock.setPinVerifier(null);
+      setupGuard.setPaired(false);
+      setupGuard.requestOpenSetup();
+      renderOverlay(
+        `Layar belum dihubungkan ke server (${reason}). Silakan klik Mulai Pasangkan Layar untuk membuat kode pairing baru.`
+      );
     });
 
     await player.start();

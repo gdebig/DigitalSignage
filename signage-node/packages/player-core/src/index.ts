@@ -7,5 +7,6 @@ export * from './sync.js';
 export * from './scheduler.js';
 export * from './command.js';
 export * from './lock.js';
+export * from './setup-guard.js';
 export * from './renderer.js';
 export * from './player.js';
