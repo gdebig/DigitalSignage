@@ -22,19 +22,30 @@ export interface ConnectedClient {
   screenId?: string;
   authenticated: boolean;
   lastHeartbeatAt: number;
+  lastPongAt: number;
+  isAlive: boolean;
   pingTimer?: NodeJS.Timeout;
   helloTimer?: NodeJS.Timeout;
+}
+
+export interface RealtimeServiceOptions {
+  pingIntervalMs?: number;
 }
 
 export class RealtimeService {
   private clients = new Map<string, ConnectedClient>(); // key: deviceId
   private offlineCheckInterval?: NodeJS.Timeout;
+  private readonly pingIntervalMs: number;
+  private readonly pongTimeoutMs: number;
 
   constructor(
     private db: Database,
     private keyService: KeyService,
-    private manifestService: ManifestService
+    private manifestService: ManifestService,
+    options: RealtimeServiceOptions = {}
   ) {
+    this.pingIntervalMs = options.pingIntervalMs ?? WS_PING_INTERVAL_SECONDS * 1000;
+    this.pongTimeoutMs = 2 * this.pingIntervalMs;
     this.startOfflineChecker();
   }
 
@@ -52,6 +63,9 @@ export class RealtimeService {
         }
       }
     }, 15000);
+    if (typeof this.offlineCheckInterval.unref === 'function') {
+      this.offlineCheckInterval.unref();
+    }
   }
 
   handleConnection(ws: WebSocket) {
@@ -63,13 +77,23 @@ export class RealtimeService {
         ws.close(1008, 'Hello timeout (5s)');
       }
     }, HELLO_TIMEOUT_SECONDS * 1000);
+    if (typeof helloTimer.unref === 'function') {
+      helloTimer.unref();
+    }
+
+    ws.on('pong', () => {
+      if (client) {
+        client.lastPongAt = Date.now();
+        client.isAlive = true;
+      }
+    });
 
     ws.on('message', async (data) => {
       try {
         const msg: WsEnvelope = JSON.parse(data.toString());
         await this.handleMessage(ws, msg, (c) => {
+          clearTimeout(helloTimer);
           client = c;
-          client.helloTimer = helloTimer;
         });
       } catch (err: any) {
         ws.send(JSON.stringify({ v: 1, t: 'error', id: 'err', ts: Date.now(), p: { message: err.message } }));
@@ -77,10 +101,13 @@ export class RealtimeService {
     });
 
     ws.on('close', () => {
+      clearTimeout(helloTimer);
       if (client) {
         if (client.pingTimer) clearInterval(client.pingTimer);
         if (client.helloTimer) clearTimeout(client.helloTimer);
-        this.clients.delete(client.deviceId);
+        if (this.clients.get(client.deviceId)?.ws === ws) {
+          this.clients.delete(client.deviceId);
+        }
       }
     });
   }
@@ -111,28 +138,84 @@ export class RealtimeService {
 
       // Link to screen if paired
       const screen = this.db.getScreenByDeviceId(device.id);
+      const now = Date.now();
       if (screen) {
         screen.status = 'playing';
-        screen.last_heartbeat_at = Date.now();
+        screen.last_heartbeat_at = now;
         this.db.saveScreen(screen);
       }
+
+      // Capture any existing client before replacing so close handlers cannot evict the new client
+      const existing = this.clients.get(device.id);
 
       const client: ConnectedClient = {
         ws,
         deviceId: device.id,
         screenId: screen?.id,
         authenticated: true,
-        lastHeartbeatAt: Date.now()
+        lastHeartbeatAt: now,
+        lastPongAt: now,
+        isAlive: true
       };
       this.clients.set(device.id, client);
       onAuth(client);
 
-      // Start 25s ping
-      client.pingTimer = setInterval(() => {
-        if (ws.readyState === ws.OPEN) {
-          ws.ping();
+      // S0-4: Close previous connection for same device_id with code 4000 ('replaced')
+      if (existing && existing.ws !== ws) {
+        if (existing.pingTimer) clearInterval(existing.pingTimer);
+        if (existing.helloTimer) clearTimeout(existing.helloTimer);
+        try {
+          if (
+            existing.ws.readyState === existing.ws.OPEN ||
+            existing.ws.readyState === existing.ws.CONNECTING
+          ) {
+            existing.ws.close(4000, 'replaced');
+          } else if (existing.ws.readyState !== existing.ws.CLOSED) {
+            existing.ws.terminate();
+          }
+        } catch {
+          try {
+            existing.ws.terminate();
+          } catch {
+            // ignore cleanup errors on dead socket
+          }
         }
-      }, WS_PING_INTERVAL_SECONDS * 1000);
+      } else if (existing && existing.ws === ws) {
+        if (existing.pingTimer) clearInterval(existing.pingTimer);
+        if (existing.helloTimer) clearTimeout(existing.helloTimer);
+      }
+
+      // Start 25s ping & pong liveness tracking (terminate if silent > 2x WS_PING_INTERVAL_SECONDS)
+      client.pingTimer = setInterval(() => {
+        if (ws.readyState !== ws.OPEN) {
+          if (client.pingTimer) clearInterval(client.pingTimer);
+          return;
+        }
+        const elapsedSincePong = Date.now() - client.lastPongAt;
+        if (!client.isAlive || elapsedSincePong > this.pongTimeoutMs) {
+          if (client.pingTimer) clearInterval(client.pingTimer);
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        client.isAlive = false;
+        try {
+          ws.ping();
+        } catch {
+          if (client.pingTimer) clearInterval(client.pingTimer);
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
+      }, this.pingIntervalMs);
+      if (typeof client.pingTimer.unref === 'function') {
+        client.pingTimer.unref();
+      }
 
       // Send welcome response
       const manifest = screen ? this.manifestService.buildManifestForScreen(screen) : null;
@@ -150,8 +233,8 @@ export class RealtimeService {
         })
       );
 
-      // Deliver pending commands if any
-      this.deliverPendingCommands(device.id);
+      // Deliver pending commands to the current active socket
+      this.deliverPendingCommands(ws);
       return;
     }
 
@@ -194,7 +277,7 @@ export class RealtimeService {
       );
 
       if (cmdPending) {
-        this.deliverPendingCommands(client.deviceId);
+        this.deliverPendingCommands(ws);
       }
     } else if (t === 'status') {
       const status = p as StatusPayload;
@@ -271,9 +354,13 @@ export class RealtimeService {
     };
 
     const client = this.clients.get(screen.device_id);
-    if (client && client.ws.readyState === 1) {
-      client.ws.send(JSON.stringify(envelope));
-      return true;
+    if (client && client.ws.readyState === client.ws.OPEN) {
+      try {
+        client.ws.send(JSON.stringify(envelope));
+        return true;
+      } catch {
+        // Fall through to queue pending command
+      }
     }
 
     // Queue for later delivery
@@ -287,20 +374,35 @@ export class RealtimeService {
     return false;
   }
 
-  private deliverPendingCommands(deviceId: string) {
-    const client = this.clients.get(deviceId);
+  private deliverPendingCommands(ws: WebSocket) {
+    const client = this.getClientByWs(ws);
     if (!client || client.ws.readyState !== client.ws.OPEN) return;
+    if (this.clients.get(client.deviceId)?.ws !== ws) return;
 
-    const pending = this.db.getPendingCommandsForDevice(deviceId);
+    const pending = this.db.getPendingCommandsForDevice(client.deviceId);
     for (const item of pending) {
-      client.ws.send(JSON.stringify(item.payload));
-      this.db.markCommandDelivered(item.id);
+      const active = this.clients.get(client.deviceId);
+      if (!active || active.ws !== ws || active.ws.readyState !== active.ws.OPEN) {
+        break;
+      }
+      try {
+        active.ws.send(JSON.stringify(item.payload));
+        this.db.markCommandDelivered(item.id);
+      } catch {
+        break;
+      }
     }
   }
 
   close() {
     if (this.offlineCheckInterval) {
       clearInterval(this.offlineCheckInterval);
+      this.offlineCheckInterval = undefined;
     }
+    for (const client of this.clients.values()) {
+      if (client.pingTimer) clearInterval(client.pingTimer);
+      if (client.helloTimer) clearTimeout(client.helloTimer);
+    }
+    this.clients.clear();
   }
 }

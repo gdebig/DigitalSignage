@@ -150,8 +150,9 @@ export function buildApp(config: Config): FastifyInstance {
     nonceCleanupTimer.unref();
   }
 
-  // S0-2 / S0-3: hentikan timer & pastikan perubahan tertunda db.json di-flush atomik saat Fastify ditutup
+  // S0-2 / S0-3 / S0-4: hentikan timer realtime & nonce, lalu flush atomik db.json saat Fastify ditutup
   app.addHook('onClose', async () => {
+    realtimeService.close();
     clearInterval(nonceCleanupTimer);
     db.close();
   });

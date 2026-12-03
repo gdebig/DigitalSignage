@@ -98,9 +98,13 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
     3. Pindahkan pembersihan nonce kadaluarsa berkala (`db.cleanExpiredNonces()`) ke `apps/server/src/app.ts` (dibersihkan pada hook `onClose`).
     4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, tandai `[x]`, dan commit `S0-3`.
 
-- [ ] **S0-4 Perbaikan WebSocket** (S-04; `realtime/service.ts`)
+- [x] **S0-4 Perbaikan WebSocket** (S-04; `realtime/service.ts`)
   - `hello` menutup klien lama (`terminate`/close 4000); `close` hanya menghapus entri bila `clients.get(id)?.ws === ws`; lacak `pong` (`lastPongAt`), tutup bila > 2×`WS_PING_INTERVAL_SECONDS`; `deliverPendingCommands` mencari klien milik soket saat ini.
   - Selesai bila: uji — node membuka soket B sebelum soket A (lama) ditutup, lalu A ditutup → `manifest.changed` dan perintah tertunda tetap tiba di B (T-22); soket tanpa pong ditutup ≤ 50 dtk.
+  - **Rencana singkat S0-4 (2026-12-03):**
+    1. Tulis uji `apps/server/test/realtime.test.ts` lebih dulu (TDD Red): (a) T-22 end-to-end dengan soket WebSocket nyata pada `buildApp` — soket B dibuka dan mengirim `hello` sebelum soket A ditutup, A ditutup dengan kode `4000` (`replaced`), penutupan A tidak menghapus B, lalu `manifest.changed` dan perintah tertunda tetap tiba di B; (b) `deliverPendingCommands` hanya mengirim ke soket aktif saat ini dan tidak menandai terkirim bila soket bukan pemilik aktif; (c) pelacakan `pong` (`lastPongAt`): soket tanpa `pong` ditutup ≤ 50 detik (`2 × WS_PING_INTERVAL_SECONDS`), sedangkan soket yang membalas `pong` tetap hidup melampaui 50 detik, dan soket yang berhenti membalas `pong` setelah sebelumnya hidup ditutup ≤ 50 detik sejak `pong` terakhir.
+    2. Perbarui `apps/server/src/realtime/service.ts`: pada `hello`, tutup soket lama dengan kode `4000` (`replaced`) / `terminate` jika perlu dan bersihkan timer-nya; pada `close`, hapus entri `clients` hanya bila `this.clients.get(deviceId)?.ws === ws`; tambahkan pelacakan `lastPongAt` + `isAlive` pada event `pong` dan terminasi otomatis bila tidak membalas dalam `2 × WS_PING_INTERVAL_SECONDS`; pastikan `deliverPendingCommands` memverifikasi kepemilikan soket aktif; bersihkan seluruh timer pada `close()` (dan panggil dari hook `onClose` di `app.ts`).
+    3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo, tandai `[x]`, dan commit `S0-4`.
 
 - [ ] **S0-5 Kode galat autentikasi & validasi `hello`** (S-05, S-07; `device-auth/middleware.ts`, `realtime/service.ts`)
   - Fungsi `deny(status, code, error)` → `{error, code, server_time}`; tabel kode di kontrak §3; rute `/player/manifest`: 404 `device_not_paired`. `hello`: validasi `|now−ts|` (samakan satuan dengan `X-Ts`, lihat OPEN_QUESTIONS Q-01), catat nonce; `welcome.heartbeat_s` dari `screen.policy.heartbeat_s`.
