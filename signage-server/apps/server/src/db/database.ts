@@ -1,6 +1,8 @@
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
   fsyncSync,
@@ -158,6 +160,7 @@ export class Database {
   private screenshotsDir?: string;
 
   private dirty = false;
+  private closed = false;
   private flushTimer: NodeJS.Timeout | null = null;
   private flushCount = 0;
   private readonly debounceMs: number;
@@ -431,8 +434,25 @@ export class Database {
     return this.flushCount;
   }
 
+  public isHealthy(): boolean {
+    if (this.closed) return false;
+    if (this.storageDir) {
+      try {
+        accessSync(this.storageDir, fsConstants.R_OK | fsConstants.W_OK);
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
   public close(): void {
-    this.flush();
+    if (this.closed) return;
+    try {
+      this.flush();
+    } finally {
+      this.closed = true;
+    }
   }
 
   private writeScreenshotFile(screenId: string, base64OrDataUrl: string): string | null {

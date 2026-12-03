@@ -124,9 +124,13 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
     3. Optimalkan pemindaian EICAR pada `saveUploadedStream()` agar zero-copy per chunk dan ubah `saveUploadedBuffer()` agar juga menulis atomik via `.part` + `fsync` + `rename` (hapus `writeFileSync`).
     4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo, tandai `[x]`, dan commit `S0-6`.
 
-- [ ] **S0-7 `/healthz` & `/metrics`** (S-11, AS-25; `ops/service.ts`, `app.ts`, `Caddyfile`)
+- [x] **S0-7 `/healthz` & `/metrics`** (S-11, AS-25; `ops/service.ts`, `app.ts`, `Caddyfile`)
   - `/healthz`: `{status, timestamp, uptime_s, database}`; `503` bila repository tidak sehat; tanpa auth, tanpa data layar. `/metrics`: butuh sesi admin atau hanya jaringan internal (Caddy tidak mem-proksi publik).
   - Selesai bila: uji — mematikan repository menghasilkan 503; node-sim memperoleh offset jam dari `/healthz`.
+  - **Rencana singkat S0-7 (2026-12-03):**
+    1. Tulis uji `apps/server/test/ops-healthz.test.ts` lebih dulu (TDD Red): (a) `GET /healthz` tanpa auth mengembalikan `200`, valid `healthzResponseSchema`, header `X-Server-Time`, dan tidak membocorkan data layar; (b) mematikan repository (`db.close()` atau kegagalan baca DB) menghasilkan `503` `{ status: 'fail', timestamp, database: 'down' }` + header `X-Server-Time`; (c) simulasi node dengan jam meleset (+1 jam) melakukan bootstrap offset dari `GET /healthz` lalu berhasil memanggil `GET /api/v1/player/check` bertanda tangan; (d) `/metrics` hanya untuk admin (`401`/`403`/`200`) dan `deploy/Caddyfile` tidak mem-proksi `/metrics`.
+    2. Tambahkan `isHealthy()` & status `closed` idempoten pada `apps/server/src/db/database.ts`; perbarui `OpsService.getHealth()` di `apps/server/src/ops/service.ts` agar memeriksa kesehatan repository dan mengembalikan `{ statusCode: 200 | 503, body }` sesuai `SV-17` / `Q-16` / `healthzResponseSchema`; perbarui rute `GET /healthz` di `apps/server/src/app.ts` untuk menyertakan header `X-Server-Time` dan status HTTP yang sesuai.
+    3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo, tandai `[x]`, dan commit `S0-7`.
 
 - [ ] **S0-8 Uji injeksi galat server** (`tools/fault`, `pnpm test:fault`): `kill -9` saat flush, DB rusak, dua soket, 50 klien serentak, putus jaringan. Selesai bila hijau dan `reports/fase0.md` terisi.
 

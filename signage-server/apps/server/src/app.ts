@@ -279,8 +279,12 @@ export function buildApp(config: Config): FastifyInstance {
     return reply.status(204).send();
   });
 
-  // 2. Ops & Monitoring
-  app.get('/healthz', async () => opsService.getHealth());
+  // 2. Ops & Monitoring (S0-7: /healthz 503 saat repository tidak sehat + X-Server-Time untuk bootstrap jam)
+  app.get('/healthz', async (_req, reply) => {
+    const { statusCode, body } = opsService.getHealth();
+    reply.header('X-Server-Time', body.timestamp);
+    return reply.status(statusCode).send(body);
+  });
   app.get('/metrics', async () => opsService.getMetrics());
 
   // 2. Tauri Updates Feed (SV-18 / SK0-6: dinonaktifkan -> 204 No Content hingga SK2-1 minisign luring)

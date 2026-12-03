@@ -1,17 +1,49 @@
+import type { HealthzResponse } from '@signage/protocol';
 import type { Database } from '../db/database.js';
+
+export interface HealthCheckResult {
+  statusCode: 200 | 503;
+  body: HealthzResponse;
+}
 
 export class OpsService {
   constructor(private db: Database) {}
 
   /**
-   * SV-17 / SF-12 / SK0-6:
-   * `/healthz` publik hanya mengembalikan `{ status, timestamp, database }` tanpa membocorkan versi/jumlah layar/uptime.
+   * SV-17 / SF-12 / SK0-6 / S0-7 / Q-16:
+   * `/healthz` publik mengembalikan `{ status, timestamp, database }` tanpa membocorkan versi/jumlah layar/uptime,
+   * serta mengembalikan status HTTP `503` (`status: 'fail'`, `database: 'down'`) bila repository tidak sehat.
    */
-  getHealth() {
+  getHealth(): HealthCheckResult {
+    const timestamp = Date.now();
+    let dbHealthy = false;
+    try {
+      dbHealthy = typeof this.db.isHealthy === 'function' ? this.db.isHealthy() : true;
+      if (dbHealthy) {
+        this.db.listScreens();
+      }
+    } catch {
+      dbHealthy = false;
+    }
+
+    if (!dbHealthy) {
+      return {
+        statusCode: 503,
+        body: {
+          status: 'fail',
+          timestamp,
+          database: 'down'
+        }
+      };
+    }
+
     return {
-      status: 'pass',
-      timestamp: Date.now(),
-      database: 'connected'
+      statusCode: 200,
+      body: {
+        status: 'pass',
+        timestamp,
+        database: 'connected'
+      }
     };
   }
 
