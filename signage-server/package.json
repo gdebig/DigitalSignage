@@ -20,6 +20,7 @@
     "test": "vitest run",
     "test:contract": "vitest run packages/protocol/test/contract.test.ts",
     "test:security": "vitest run apps/server/test/security.test.ts",
+    "test:fault": "vitest run tools/fault/fault.test.ts",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

@@ -132,7 +132,12 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
     2. Tambahkan `isHealthy()` & status `closed` idempoten pada `apps/server/src/db/database.ts`; perbarui `OpsService.getHealth()` di `apps/server/src/ops/service.ts` agar memeriksa kesehatan repository dan mengembalikan `{ statusCode: 200 | 503, body }` sesuai `SV-17` / `Q-16` / `healthzResponseSchema`; perbarui rute `GET /healthz` di `apps/server/src/app.ts` untuk menyertakan header `X-Server-Time` dan status HTTP yang sesuai.
     3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo, tandai `[x]`, dan commit `S0-7`.
 
-- [ ] **S0-8 Uji injeksi galat server** (`tools/fault`, `pnpm test:fault`): `kill -9` saat flush, DB rusak, dua soket, 50 klien serentak, putus jaringan. Selesai bila hijau dan `reports/fase0.md` terisi.
+- [x] **S0-8 Uji injeksi galat server** (`tools/fault`, `pnpm test:fault`): `kill -9` saat flush, DB rusak, dua soket, 50 klien serentak, putus jaringan. Selesai bila hijau dan `reports/fase0.md` terisi.
+  - **Rencana singkat S0-8 (2026-12-03):**
+    1. Tambahkan skrip `"test:fault": "vitest run tools/fault/fault.test.ts"` pada `signage-server/package.json`.
+    2. Buat harness `tools/fault/flush-victim.mjs` dan suite `tools/fault/fault.test.ts` yang menjalankan 5 skenario injeksi galat nyata: (a) `kill -9` (`SIGKILL`) saat `flush` (baik proses flush loop maupun proses `apps/server/dist/index.js`, T-10/KS-1); (b) DB rusak — `db.json` terpotong pulih dari `.bak`, dan keduanya rusak menolak start dengan exit code ≠ 0 (T-19/KS-1); (c) dua soket bersamaan untuk `device_id` sama (T-22/KS-2); (d) 50 klien WebSocket + REST serentak (T-07); (e) putus jaringan mendadak (TCP socket destroy WS + putus tengah unggahan HTTP multipart + pemulihan clock skew via `/healthz`).
+    3. Jalankan `pnpm test:fault`, isi laporan hasil verifikasi gerbang Fase 0 di `signage-server/reports/fase0.md` sesuai templat `docs/TESTING.md` §4.
+    4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-server` dan seluruh suite `signage-node`, tandai `[x]`, dan commit `S0-8`.
 
 **Gerbang Fase 0:** KS-1 (mode JSON), KS-2, KS-3, KS-5, KS-7 lulus; berpasangan dengan node N0-* lulus T-18..T-23.
 
