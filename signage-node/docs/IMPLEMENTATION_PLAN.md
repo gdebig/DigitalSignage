@@ -56,9 +56,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
 
 ## Fase 0 — Hotfix: node hidup sendiri dan tidak menghapus identitas
 
-- [ ] **N0-1 Fixture kontrak galat autentikasi** (`packages/protocol`, `tools/server-sim`)
+- [x] **N0-1 Fixture kontrak galat autentikasi** (`packages/protocol`, `tools/server-sim`)
   - Tambah tipe `AuthErrorBody {error, code, server_time}` dan enum `AuthErrorCode` ke `packages/protocol`; fixture JSON untuk tiap kode di kontrak §3; mode `server-sim`: `--fault clock_skew|device_not_found|device_revoked|nonce_reused`.
   - Selesai bila: `pnpm test:contract` memvalidasi fixture terhadap skema; `server-sim` dapat memicu tiap mode.
+  - **Rencana singkat N0-1 (2026-12-03):**
+    1. Verifikasi paritas `packages/protocol` (`AuthErrorCode`, `AuthErrorBody`, `HealthzResponse`, `fixtures/auth-errors.json`, `fixtures/healthz.json` — sudah disinkronkan identik pada `S0-1` dan lulus `pnpm test:contract` 11/11).
+    2. Tulis uji `tools/server-sim/test/server-sim.test.ts` lebih dulu (TDD Red): parsing argumen CLI `--fault` (`clock_skew|device_not_found|device_revoked|nonce_reused|device_not_paired`) + `--port`, validasi respons tiap mode galat terhadap `authErrorBodySchema` + `X-Server-Time`, bootstrap jam via `GET /healthz` saat `clock_skew`, serta uji CLI proses nyata `node tools/server-sim/dist/index.js --fault ...`.
+    3. Perbarui `tools/server-sim/src/index.ts` menambahkan `parseServerSimArgs()`, opsi `fault` + `setFault()`, endpoint `GET /healthz`, preHandler injeksi galat §3 pada rute `/api/v1/player/*`, dan binding default loopback `127.0.0.1` pada mode CLI.
+    4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node` (dan pastikan paritas dengan `signage-server`), tandai `[x]`, dan commit `N0-1`.
 
 - [ ] **N0-2 Jam andal** (N-07; `packages/player-core/src/clock.ts`, `connection.ts`, `sync.ts`, `apps/web/src/main.ts`)
   - `ClockManager`: `bootstrapFromHealthz(serverUrl)`; `persistAnchor()`/`loadAnchor()` lewat `StorageAdapter` (`clock_anchor={server_ms, saved_wall_ms}`); `now() = max(Date.now()+offset, anchor.server_ms)`.

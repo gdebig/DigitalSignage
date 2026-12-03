@@ -1,22 +1,104 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyWebsocket from '@fastify/websocket';
 import fastifyCors from '@fastify/cors';
 import { generateKeyPairSync, createPublicKey } from 'node:crypto';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
+  CLOCK_SKEW_TOLERANCE_SECONDS,
   signManifestObject,
   signCommandObject,
   hashSha256Hex,
+  type AuthErrorBody,
+  type AuthErrorCode,
+  type HealthzResponse,
   type Manifest,
   type SigningKeyInfo
 } from '@signage/protocol';
 
+export type SimFaultMode =
+  | 'none'
+  | 'clock_skew'
+  | 'device_not_found'
+  | 'device_revoked'
+  | 'nonce_reused'
+  | 'device_not_paired'
+  | 'invalid_token'
+  | 'bad_signature'
+  | 'bad_request_auth';
+
+export const VALID_SIM_FAULTS: ReadonlySet<SimFaultMode> = new Set<SimFaultMode>([
+  'none',
+  'clock_skew',
+  'device_not_found',
+  'device_revoked',
+  'nonce_reused',
+  'device_not_paired',
+  'invalid_token',
+  'bad_signature',
+  'bad_request_auth'
+]);
+
 export interface SimOptions {
   port?: number;
+  host?: string;
   mode?: 'normal' | 'bad_signature' | 'clock_skew' | 'block_ws';
+  fault?: SimFaultMode;
+  clockOffsetMs?: number;
+  faultOnce?: boolean;
+}
+
+export interface ParsedSimCliArgs {
+  port: number;
+  host: string;
+  fault: SimFaultMode;
+}
+
+export function parseServerSimArgs(argv: string[]): ParsedSimCliArgs {
+  let port = 4000;
+  let host = '127.0.0.1';
+  let fault: SimFaultMode = 'none';
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--fault' || arg.startsWith('--fault=')) {
+      const value = arg.includes('=') ? arg.slice('--fault='.length) : argv[++i];
+      if (!value || !VALID_SIM_FAULTS.has(value as SimFaultMode)) {
+        throw new Error(
+          `Invalid --fault value "${value ?? ''}". Valid values: ${Array.from(VALID_SIM_FAULTS).join(', ')}`
+        );
+      }
+      fault = value as SimFaultMode;
+    } else if (arg === '--port' || arg.startsWith('--port=')) {
+      const rawPort = arg.includes('=') ? arg.slice('--port='.length) : argv[++i];
+      const parsed = Number.parseInt(String(rawPort), 10);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+        throw new Error(`Invalid --port value "${rawPort ?? ''}"`);
+      }
+      port = parsed;
+    } else if (arg === '--host' || arg.startsWith('--host=')) {
+      const rawHost = arg.includes('=') ? arg.slice('--host='.length) : argv[++i];
+      if (!rawHost) {
+        throw new Error('Missing value for --host');
+      }
+      host = rawHost;
+    }
+  }
+
+  return { port, host, fault };
 }
 
 export function createServerSim(options: SimOptions = {}) {
-  const { port = 4000, mode = 'normal' } = options;
+  const {
+    mode = 'normal',
+    clockOffsetMs,
+    faultOnce = false
+  } = options;
+
+  let activeFault: SimFaultMode =
+    options.fault ?? (mode === 'clock_skew' ? 'clock_skew' : 'none');
+  let faultFiredCount = 0;
+  const seenNonces = new Set<string>();
 
   const app = Fastify({ logger: false });
   app.register(fastifyCors, { origin: true });
@@ -46,16 +128,127 @@ export function createServerSim(options: SimOptions = {}) {
   const mockAssetBuffer = Buffer.from('TEST-SIGNAGE-ASSET-CONTENT-DATA');
   const mockAssetSha256 = hashSha256Hex(mockAssetBuffer);
 
-  // Time helper (injects 10m skew if mode === 'clock_skew')
+  // Time helper: injects clock offset (+1h default) when fault/mode is clock_skew
   function getServerTime(): number {
-    if (mode === 'clock_skew') {
-      return Date.now() + 10 * 60 * 1000;
+    if (typeof clockOffsetMs === 'number') {
+      return Date.now() + clockOffsetMs;
+    }
+    if (activeFault === 'clock_skew' || mode === 'clock_skew') {
+      return Date.now() + 60 * 60 * 1000;
     }
     return Date.now();
   }
 
+  function sendAuthFault(
+    reply: FastifyReply,
+    status: 401 | 404 | 409,
+    code: AuthErrorCode,
+    error: string
+  ) {
+    const serverTime = getServerTime();
+    reply.header('X-Server-Time', serverTime);
+    const body: AuthErrorBody = {
+      error,
+      code,
+      server_time: serverTime
+    };
+    reply.status(status).send(body);
+  }
+
+  function checkPlayerFault(req: FastifyRequest, reply: FastifyReply, isManifestRoute = false): boolean {
+    const nowMs = getServerTime();
+    reply.header('X-Server-Time', nowMs);
+
+    if (activeFault === 'none') {
+      const nonce = typeof req.headers['x-nonce'] === 'string' ? req.headers['x-nonce'] : '';
+      if (nonce) {
+        if (seenNonces.has(nonce)) {
+          sendAuthFault(reply, 409, 'nonce_reused', 'Nonce already used within tolerance window');
+          return true;
+        }
+        seenNonces.add(nonce);
+      }
+      return false;
+    }
+
+    if (faultOnce && faultFiredCount > 0) {
+      return false;
+    }
+
+    if (activeFault === 'clock_skew') {
+      const rawTs = typeof req.headers['x-ts'] === 'string' ? req.headers['x-ts'].trim() : '';
+      const tsSec = /^\d+$/.test(rawTs) ? Number.parseInt(rawTs, 10) : NaN;
+      const serverSec = Math.floor(nowMs / 1000);
+      if (!Number.isSafeInteger(tsSec) || Math.abs(serverSec - tsSec) > CLOCK_SKEW_TOLERANCE_SECONDS) {
+        faultFiredCount += 1;
+        sendAuthFault(reply, 401, 'clock_skew', 'Timestamp outside clock skew tolerance (±5m)');
+        return true;
+      }
+      return false;
+    }
+
+    if (activeFault === 'device_not_found') {
+      faultFiredCount += 1;
+      sendAuthFault(reply, 401, 'device_not_found', 'Device not found');
+      return true;
+    }
+
+    if (activeFault === 'device_revoked') {
+      faultFiredCount += 1;
+      sendAuthFault(reply, 401, 'device_revoked', 'Device token revoked');
+      return true;
+    }
+
+    if (activeFault === 'nonce_reused') {
+      faultFiredCount += 1;
+      sendAuthFault(reply, 409, 'nonce_reused', 'Nonce already used within tolerance window');
+      return true;
+    }
+
+    if (activeFault === 'device_not_paired') {
+      if (isManifestRoute) {
+        faultFiredCount += 1;
+        sendAuthFault(reply, 404, 'device_not_paired', 'Device not paired to any active screen');
+        return true;
+      }
+      return false;
+    }
+
+    if (activeFault === 'invalid_token') {
+      faultFiredCount += 1;
+      sendAuthFault(reply, 401, 'invalid_token', 'Invalid device token');
+      return true;
+    }
+
+    if (activeFault === 'bad_signature') {
+      faultFiredCount += 1;
+      sendAuthFault(reply, 401, 'bad_signature', 'Invalid cryptographic signature');
+      return true;
+    }
+
+    if (activeFault === 'bad_request_auth') {
+      faultFiredCount += 1;
+      sendAuthFault(reply, 401, 'bad_request_auth', 'Missing required device authentication headers');
+      return true;
+    }
+
+    return false;
+  }
+
+  // Healthz endpoint for unauthenticated clock bootstrap (Kontrak §11)
+  app.get('/healthz', async (_req, reply) => {
+    const timestamp = getServerTime();
+    reply.header('X-Server-Time', timestamp);
+    const body: HealthzResponse = {
+      status: 'pass',
+      timestamp,
+      database: 'connected'
+    };
+    return body;
+  });
+
   // Root Homepage / Diagnostic status
-  app.get('/', async (req, reply) => {
+  app.get('/', async (_req, reply) => {
     reply.type('text/html; charset=utf-8').send(`
       <!DOCTYPE html>
       <html lang="id">
@@ -77,15 +270,16 @@ export function createServerSim(options: SimOptions = {}) {
         <body>
           <div class="card">
             <h1>Server Simulator Aktif <span class="badge">ONLINE</span></h1>
-            <p>Digital Signage Server Simulator berjalan di port 4000 untuk pengujian Player Core.</p>
+            <p>Digital Signage Server Simulator (fault: ${activeFault}) untuk pengujian Player Core.</p>
             <div class="list">
+              <div>• GET  /healthz</div>
               <div>• POST /api/v1/player/register</div>
               <div>• GET  /api/v1/player/pairing/:device_id</div>
               <div>• GET  /api/v1/player/manifest</div>
               <div>• GET  /api/v1/player/assets/:id</div>
               <div>• WS   /ws/player</div>
             </div>
-            <p>Untuk menjalankan player layar, buka Web Player di:<br><a href="http://localhost:5174" target="_blank">http://localhost:5174</a></p>
+            <p>Untuk menjalankan player layar, buka Web Player di:<br><a href="http://127.0.0.1:5174" target="_blank">http://127.0.0.1:5174</a></p>
           </div>
         </body>
       </html>
@@ -93,7 +287,7 @@ export function createServerSim(options: SimOptions = {}) {
   });
 
   // Register
-  app.post('/api/v1/player/register', async (req, reply) => {
+  app.post('/api/v1/player/register', async (_req, reply) => {
     registeredDeviceId = 'dev-sim-1234';
     reply.header('X-Server-Time', getServerTime());
     return {
@@ -106,7 +300,7 @@ export function createServerSim(options: SimOptions = {}) {
   });
 
   // Pairing Poll
-  app.get('/api/v1/player/pairing/:device_id', async (req, reply) => {
+  app.get('/api/v1/player/pairing/:device_id', async (_req, reply) => {
     reply.header('X-Server-Time', getServerTime());
     return {
       status: 'paired',
@@ -117,7 +311,7 @@ export function createServerSim(options: SimOptions = {}) {
 
   // Manifest
   app.get('/api/v1/player/manifest', async (req, reply) => {
-    reply.header('X-Server-Time', getServerTime());
+    if (checkPlayerFault(req, reply, true)) return;
 
     const etag = `W/"${currentManifestVersion}"`;
     if (req.headers['if-none-match'] === etag) {
@@ -182,20 +376,21 @@ export function createServerSim(options: SimOptions = {}) {
 
   // Asset stream
   app.get('/api/v1/player/assets/:id', async (req, reply) => {
-    reply.header('X-Server-Time', getServerTime());
+    if (checkPlayerFault(req, reply)) return;
     reply.header('Content-Type', 'image/png');
+    reply.header('Accept-Ranges', 'bytes');
     reply.header('ETag', `"${mockAssetSha256}"`);
     return reply.send(mockAssetBuffer);
   });
 
   // Telemetry status / events
   app.post('/api/v1/player/status', async (req, reply) => {
-    reply.header('X-Server-Time', getServerTime());
+    if (checkPlayerFault(req, reply)) return;
     return { ok: true };
   });
 
   app.post('/api/v1/player/events', async (req, reply) => {
-    reply.header('X-Server-Time', getServerTime());
+    if (checkPlayerFault(req, reply)) return;
     return { ok: true };
   });
 
@@ -213,6 +408,23 @@ export function createServerSim(options: SimOptions = {}) {
         try {
           const msg = JSON.parse(data.toString());
           if (msg.t === 'hello') {
+            if (activeFault === 'device_revoked') {
+              socket.send(
+                JSON.stringify({
+                  v: 1,
+                  t: 'bye',
+                  id: 'bye-sim',
+                  ts: getServerTime(),
+                  p: { reason: 'revoked' }
+                })
+              );
+              socket.close(1008, 'device_revoked');
+              return;
+            }
+            if (activeFault === 'device_not_found') {
+              socket.close(1008, 'device_not_found');
+              return;
+            }
             socket.send(
               JSON.stringify({
                 v: 1,
@@ -251,6 +463,12 @@ export function createServerSim(options: SimOptions = {}) {
   return {
     app,
     validPublicKeyPem: validKeys.publicKey,
+    keyInfo,
+    setFault: (fault: SimFaultMode) => {
+      activeFault = fault;
+      faultFiredCount = 0;
+    },
+    getFault: () => activeFault,
     setManifestVersion: (v: string) => {
       currentManifestVersion = v;
     },
@@ -270,10 +488,17 @@ export function createServerSim(options: SimOptions = {}) {
   };
 }
 
-if (process.argv[1]?.endsWith('server-sim/dist/index.js')) {
-  const sim = createServerSim({ port: 4000 });
-  sim.app.listen({ port: 4000, host: '0.0.0.0' }, () => {
-    console.log('[server-sim] Running on http://localhost:4000');
+const currentFilePath = fileURLToPath(import.meta.url);
+const entryArgPath = process.argv[1] ? resolve(process.argv[1]) : '';
+if (entryArgPath === currentFilePath) {
+  const cli = parseServerSimArgs(process.argv.slice(2));
+  const sim = createServerSim({ port: cli.port, host: cli.host, fault: cli.fault });
+  sim.app.listen({ port: cli.port, host: cli.host }, (err) => {
+    if (err) {
+      console.error('[server-sim] Failed to listen:', err);
+      process.exit(1);
+    }
+    console.log(`[server-sim] Running on http://${cli.host}:${cli.port} (fault=${cli.fault})`);
   });
 
   const shutdown = async (signal: string) => {
