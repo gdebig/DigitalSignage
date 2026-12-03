@@ -30,6 +30,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
   'GET /favicon.ico': 'public',
   'GET /healthz': 'public',
   'GET /updates/:platform/latest': 'public',
+  'GET /updates/*': 'public',
   'GET /api/v1/config/fingerprint': 'public',
 
   // Public Auth Entrypoints (SV-03: /auth/register telah dihapus di SK0-4)

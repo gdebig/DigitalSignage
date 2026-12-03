@@ -91,15 +91,13 @@ describe('Signage Server End-to-End Suite', () => {
       expect(json.screens_total).toBeGreaterThanOrEqual(1);
     });
 
-    it('GET /updates/linux-x86_64/latest returns Tauri updater payload', async () => {
+    it('GET /updates/linux-x86_64/latest returns 204 No Content (SV-18 / SK0-6 update feed disabled)', async () => {
       const res = await app.inject({
         method: 'GET',
         url: '/updates/linux-x86_64/latest'
       });
-      expect(res.statusCode).toBe(200);
-      const json = res.json();
-      expect(json.version).toBe('1.0.0');
-      expect(json.signature).toBeDefined();
+      expect(res.statusCode).toBe(204);
+      expect(res.body).toBe('');
     });
   });
 

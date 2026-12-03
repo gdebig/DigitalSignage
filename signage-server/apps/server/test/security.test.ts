@@ -1614,3 +1614,124 @@ describe('SEC-T10 & SEC-T11: Production Secrets Guard, *_FILE Loader, 0700/0600 
     });
   });
 });
+
+/**
+ * SK0-6 & SEC-T09 — Matikan Umpan Update (/updates/* -> 204), Lindungi Ops (/metrics, /healthz minimal),
+ * dan Header Keamanan SV-09 (SF-10 / SF-12 / SF-13 / SV-09 / SV-17 / SV-18)
+ */
+describe('SK0-6 & SEC-T09: Disabled Update Feed, Minimal /healthz, Protected /metrics & SV-09 Security Headers', () => {
+  let app: FastifyInstance;
+  let tempDir: string;
+  let adminCookie: string;
+
+  beforeAll(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'signage-sk0-6-'));
+    const config = loadConfig({
+      PORT: '0',
+      NODE_ENV: 'test',
+      STORAGE_DIR: tempDir,
+      COOKIE_SECRET: 'sk0-6-security-headers-test-secret-32chars'
+    });
+    app = buildApp(config);
+    await app.ready();
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'admin', password: 'Admin123456!' }
+    });
+    expect(loginRes.statusCode).toBe(200);
+    adminCookie = `__Host-session=${loginRes.cookies.find((c: any) => c.name === '__Host-session')!.value}`;
+  });
+
+  afterAll(async () => {
+    (app as any).realtimeService.close();
+    await app.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('disables update feed by returning 204 No Content on /updates/* (SF-10 / SV-18)', async () => {
+    for (const url of [
+      '/updates/linux-x86_64/latest',
+      '/updates/windows-x86_64/latest',
+      '/updates/binaries/signage-node-linux-x86_64.tar.gz'
+    ]) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(204);
+      expect(res.body).toBe('');
+    }
+  });
+
+  it('returns minimal /healthz ({status, timestamp, database} only) and protects /metrics (SF-12 / SV-17)', async () => {
+    const healthRes = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(healthRes.statusCode).toBe(200);
+    const healthJson = healthRes.json();
+    expect(Object.keys(healthJson).sort()).toEqual(['database', 'status', 'timestamp']);
+    expect(healthJson.status).toBe('pass');
+    expect(healthJson.database).toBe('connected');
+    expect(typeof healthJson.timestamp).toBe('number');
+
+    // /metrics without session -> 401
+    const metricsAnon = await app.inject({ method: 'GET', url: '/metrics' });
+    expect(metricsAnon.statusCode).toBe(401);
+
+    // /metrics with Admin session -> 200
+    const metricsAdmin = await app.inject({
+      method: 'GET',
+      url: '/metrics',
+      headers: { cookie: adminCookie }
+    });
+    expect(metricsAdmin.statusCode).toBe(200);
+
+    // Root fallback page MUST NOT link to /metrics (SF-13 / SV-17)
+    const rootRes = await app.inject({ method: 'GET', url: '/' });
+    expect(rootRes.statusCode).toBe(200);
+    expect(rootRes.body).not.toContain('href="/metrics"');
+  });
+
+  it('SEC-T09: emits all SV-09 security headers on app responses and Caddyfile (no public /metrics proxy)', async () => {
+    const endpoints = [
+      { url: '/', isApi: false },
+      { url: '/healthz', isApi: true },
+      { url: '/api/v1/auth/captcha', isApi: true }
+    ];
+
+    for (const ep of endpoints) {
+      const res = await app.inject({ method: 'GET', url: ep.url });
+      expect(res.statusCode).toBe(200);
+
+      const csp = String(res.headers['content-security-policy'] || '');
+      expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).toContain("style-src 'self'");
+      expect(csp).toContain("img-src 'self' data: blob:");
+      expect(csp).toContain("connect-src 'self'");
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).toContain("base-uri 'none'");
+      expect(csp).toContain("form-action 'self'");
+
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['x-frame-options']).toBe('DENY');
+      expect(res.headers['referrer-policy']).toBe('no-referrer');
+      expect(String(res.headers['permissions-policy'] || '')).toContain('camera=()');
+      expect(String(res.headers['permissions-policy'] || '')).toContain('microphone=()');
+      expect(String(res.headers['permissions-policy'] || '')).toContain('geolocation=()');
+      expect(res.headers['cross-origin-opener-policy']).toBe('same-origin');
+      expect(String(res.headers['strict-transport-security'] || '')).toContain('max-age=');
+
+      if (ep.isApi) {
+        expect(String(res.headers['cache-control'] || '')).toContain('no-store');
+      }
+    }
+
+    // Verify deploy/Caddyfile does not publicly proxy /metrics and declares SV-09 headers
+    const caddyPath = resolve(process.cwd(), 'deploy/Caddyfile');
+    const caddyContent = readFileSync(caddyPath, 'utf-8');
+    expect(caddyContent).not.toMatch(/@api\s+path[^\n]*\/metrics/);
+    expect(caddyContent).toContain('Content-Security-Policy');
+    expect(caddyContent).toContain('Referrer-Policy "no-referrer"');
+    expect(caddyContent).toContain('Permissions-Policy');
+    expect(caddyContent).toContain('Cross-Origin-Opener-Policy "same-origin"');
+    expect(caddyContent).toContain('-Server');
+  });
+});

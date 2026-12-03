@@ -43,6 +43,7 @@ import {
   setSessionCookie
 } from './security/csrf.js';
 import { validateProductionSecrets } from './security/secrets.js';
+import { registerSecurityHeaders } from './security/headers.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
 export function buildApp(config: Config): FastifyInstance {
@@ -112,6 +113,9 @@ export function buildApp(config: Config): FastifyInstance {
 
   // Register global default-deny, RBAC & CSRF route access control (SK0-1 / SK0-4 / SV-01 / SV-02 / SV-06)
   registerRouteAccessControl(app, db, authService, config);
+
+  // Register global SV-09 security headers & API Cache-Control: no-store (SK0-6 / SEC-T09)
+  registerSecurityHeaders(app);
 
   // Allow empty body on application/json requests without throwing 400 Bad Request
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
@@ -192,7 +196,6 @@ export function buildApp(config: Config): FastifyInstance {
             <p>Layanan API dan WebSocket berjalan normal pada port 3000.</p>
             <div>
               <a href="/healthz" class="btn btn-secondary">Status Sistem</a>
-              <a href="/metrics" class="btn btn-secondary">Metrik</a>
             </div>
           </div>
         </body>
@@ -265,15 +268,18 @@ export function buildApp(config: Config): FastifyInstance {
   app.get('/healthz', async () => opsService.getHealth());
   app.get('/metrics', async () => opsService.getMetrics());
 
-  // 2. Tauri Updates Feed
+  // 2. Tauri Updates Feed (SV-18 / SK0-6: dinonaktifkan -> 204 No Content hingga SK2-1 minisign luring)
   app.get('/updates/:platform/latest', async (req, reply) => {
     const { platform } = req.params as { platform: string };
     const update = updatesService.getLatestUpdate(platform);
     if (!update) {
-      reply.status(204).send();
-      return;
+      return reply.status(204).send();
     }
     return update;
+  });
+
+  app.get('/updates/*', async (_req, reply) => {
+    return reply.status(204).send();
   });
 
   // Helper to get authenticated session user

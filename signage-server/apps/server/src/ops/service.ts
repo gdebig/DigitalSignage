@@ -3,14 +3,15 @@ import type { Database } from '../db/database.js';
 export class OpsService {
   constructor(private db: Database) {}
 
+  /**
+   * SV-17 / SF-12 / SK0-6:
+   * `/healthz` publik hanya mengembalikan `{ status, timestamp, database }` tanpa membocorkan versi/jumlah layar/uptime.
+   */
   getHealth() {
     return {
       status: 'pass',
-      version: '1.0.0',
       timestamp: Date.now(),
-      uptime_s: Math.floor(process.uptime()),
-      database: 'connected',
-      screens_count: this.db.listScreens().length
+      database: 'connected'
     };
   }
 

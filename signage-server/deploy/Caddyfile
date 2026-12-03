@@ -11,16 +11,20 @@
         on_demand
     }
 
-    # Security headers
+    # Security headers (SV-09 / SV-26)
     header {
+        -Server
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         X-Content-Type-Options "nosniff"
         X-Frame-Options "DENY"
-        Referrer-Policy "strict-origin-when-cross-origin"
+        Referrer-Policy "no-referrer"
+        Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        Cross-Origin-Opener-Policy "same-origin"
     }
 
-    # API and Player routes
-    @api path /api/* /updates/* /healthz /metrics
+    # API and Player routes (SV-17: /metrics NOT publicly proxied)
+    @api path /api/* /updates/* /healthz
     handle @api {
         reverse_proxy app:3000
     }

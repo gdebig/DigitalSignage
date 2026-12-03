@@ -1,16 +1,14 @@
 import type { UpdatesResponse } from '@signage/protocol';
 
 export class UpdatesService {
-  constructor(private releaseSigningKey?: string) {}
+  constructor(_releaseSigningKey?: string) {}
 
-  getLatestUpdate(platform: string): UpdatesResponse | null {
-    // Return latest release info matching Tauri updater specification
-    return {
-      version: '1.0.0',
-      notes: 'Signage Node initial production release',
-      pub_date: new Date().toISOString(),
-      url: `/updates/binaries/signage-node-${platform}.tar.gz`,
-      signature: 'dW5pdC10ZXN0LXJlbGVhc2Utc2lnbmF0dXJlLXBsdWdpbi10YXVyaQ'
-    };
+  /**
+   * SV-18 / SF-10 / SK0-6:
+   * Umpan pembaruan dinonaktifkan (mengembalikan null -> HTTP 204 No Content) hingga
+   * artefak + tanda tangan minisign luring diimplementasikan di SK2-1.
+   */
+  getLatestUpdate(_platform: string): UpdatesResponse | null {
+    return null;
   }
 }
