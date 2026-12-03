@@ -806,6 +806,9 @@ export function buildApp(config: Config): FastifyInstance {
         reply.header(k, v);
       }
       reply.status(statusCode);
+      if (!stream) {
+        return reply.send();
+      }
       return reply.send(stream);
     });
 

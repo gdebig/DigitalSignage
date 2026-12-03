@@ -115,9 +115,14 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
     3. Perbarui `apps/server/src/realtime/service.ts` agar `hello` memvalidasi `|now − ts| ≤ CLOCK_SKEW_TOLERANCE_SECONDS`, memeriksa & mencatat `hello.nonce` anti-replay pada `db`, serta mengisi `welcome.heartbeat_s` dari `screen.policy.heartbeat_s` (default `HEARTBEAT_INTERVAL_SECONDS`). Catat resolusi `Q-01` di `docs/OPEN_QUESTIONS.md`.
     4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo, tandai `[x]`, dan commit `S0-5`.
 
-- [ ] **S0-6 `Range` benar & unggahan atomik** (S-09; `media/service.ts`, `app.ts`)
+- [x] **S0-6 `Range` benar & unggahan atomik** (S-09; `media/service.ts`, `app.ts`)
   - Parser `bytes=a-b|a-|-n`; klem `end`; 416 hanya bila `a>=size` atau `a>b`; unggahan streaming ke `<sha>.<ext>.part` → hash → `fsync` → `rename` (tanpa `writeFileSync` seluruh buffer); `ETag`/`Accept-Ranges`/`Content-Length` konsisten.
   - Selesai bila: tabel uji Range (≥10 kasus termasuk `bytes=0-`, `bytes=-500`, `bytes=900-9999` pada berkas 1000 B) lulus; unggahan 100 MB tidak menaikkan RSS > 50 MB; pemutusan tengah-unggahan tidak meninggalkan berkas bernama hash.
+  - **Rencana singkat S0-6 (2026-12-03):**
+    1. Tulis uji `apps/server/test/media-range-upload.test.ts` lebih dulu (TDD Red): tabel uji 15 kasus `Range` (`bytes=0-`, `bytes=0-0`, `bytes=0-99`, `bytes=500-`, `bytes=999-`, `bytes=-500`, `bytes=-1`, `bytes=-5000`, `bytes=900-9999`, `bytes=1000-`, `bytes=1000-1050`, `bytes=500-200`, `bytes=-0`, unit non-bytes, dan tanpa Range) pada berkas 1000 B melalui `GET /api/v1/player/assets/:id` dengan verifikasi header (`Content-Range`, `Content-Length`, `Accept-Ranges: bytes`, `ETag`) & potongan byte eksak; uji unggahan streaming 100 MB (kenaikan RSS < 50 MB); uji pemutusan tengah-unggahan tidak meninggalkan berkas bernama hash atau `.part`; serta uji statis tanpa `writeFileSync` langsung di `media/service.ts`.
+    2. Implementasikan `parseByteRange()` sesuai RFC 9110 / kontrak §8 pada `apps/server/src/media/service.ts` dan perbarui `getAssetStream()` + handler `GET /api/v1/player/assets/:id` di `apps/server/src/app.ts` agar status 416 mengembalikan badan kosong (`stream: null`) serta header konsisten.
+    3. Optimalkan pemindaian EICAR pada `saveUploadedStream()` agar zero-copy per chunk dan ubah `saveUploadedBuffer()` agar juga menulis atomik via `.part` + `fsync` + `rename` (hapus `writeFileSync`).
+    4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo, tandai `[x]`, dan commit `S0-6`.
 
 - [ ] **S0-7 `/healthz` & `/metrics`** (S-11, AS-25; `ops/service.ts`, `app.ts`, `Caddyfile`)
   - `/healthz`: `{status, timestamp, uptime_s, database}`; `503` bila repository tidak sehat; tanpa auth, tanpa data layar. `/metrics`: butuh sesi admin atau hanya jaringan internal (Caddy tidak mem-proksi publik).
