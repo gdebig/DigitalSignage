@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   canonicalizeJson,
   formatRestStringToSign,
@@ -139,6 +141,110 @@ describe('Contract & Protocol Suite', () => {
         uptime_s: 3600
       };
       expect(heartbeatPayloadSchema.safeParse(heartbeat).success).toBe(true);
+    });
+  });
+
+  describe('Protocol v1.1 Contract Fixtures (S0-1 / N0-1)', () => {
+    it('validates all 8 AuthErrorCode JSON fixtures against authErrorBodySchema', async () => {
+      const schemas = (await import('../src/schemas.js')) as any;
+      expect(schemas.authErrorCodeSchema).toBeDefined();
+      expect(schemas.authErrorBodySchema).toBeDefined();
+
+      const fixturePath = resolve(import.meta.dirname, '../fixtures/auth-errors.json');
+      const fixtures = JSON.parse(readFileSync(fixturePath, 'utf-8')) as Record<
+        string,
+        { status: number; body: Record<string, unknown> }
+      >;
+
+      const expectedCodes = [
+        'bad_request_auth',
+        'clock_skew',
+        'device_not_found',
+        'device_revoked',
+        'invalid_token',
+        'bad_signature',
+        'nonce_reused',
+        'device_not_paired'
+      ];
+
+      expect(Object.keys(fixtures).sort()).toEqual([...expectedCodes].sort());
+      expect([...schemas.authErrorCodeSchema.options].sort()).toEqual([...expectedCodes].sort());
+
+      for (const code of expectedCodes) {
+        const entry = fixtures[code];
+        expect(entry).toBeDefined();
+        expect([401, 404, 409]).toContain(entry.status);
+        const parsed = schemas.authErrorBodySchema.safeParse(entry.body);
+        expect(parsed.success).toBe(true);
+        if (parsed.success) {
+          expect(parsed.data.code).toBe(code);
+        }
+      }
+
+      // Reject unknown error code or missing server_time
+      expect(
+        schemas.authErrorBodySchema.safeParse({
+          error: 'Unknown',
+          code: 'not_a_real_code',
+          server_time: 1765000000000
+        }).success
+      ).toBe(false);
+    });
+
+    it('validates /healthz JSON fixtures against healthzResponseSchema', async () => {
+      const schemas = (await import('../src/schemas.js')) as any;
+      expect(schemas.healthzResponseSchema).toBeDefined();
+
+      const fixturePath = resolve(import.meta.dirname, '../fixtures/healthz.json');
+      const fixtures = JSON.parse(readFileSync(fixturePath, 'utf-8')) as Record<
+        string,
+        { status: number; body: Record<string, unknown> }
+      >;
+
+      expect(fixtures.pass_minimal).toBeDefined();
+      expect(fixtures.pass_with_uptime).toBeDefined();
+      expect(fixtures.down).toBeDefined();
+
+      expect(schemas.healthzResponseSchema.safeParse(fixtures.pass_minimal.body).success).toBe(true);
+      expect(schemas.healthzResponseSchema.safeParse(fixtures.pass_with_uptime.body).success).toBe(true);
+      expect(schemas.healthzResponseSchema.safeParse(fixtures.down.body).success).toBe(true);
+
+      // Reject invalid database value
+      expect(
+        schemas.healthzResponseSchema.safeParse({
+          status: 'pass',
+          timestamp: 1765000000000,
+          database: 'unknown_state'
+        }).success
+      ).toBe(false);
+    });
+
+    it('accepts all v1.1 EventKind values in eventKindSchema', async () => {
+      const { eventKindSchema } = await import('../src/schemas.js');
+      const v11Events = [
+        'identity_unknown',
+        'identity_revoked',
+        'asset_corrupt',
+        'disk_low',
+        'watchdog_restart',
+        'update_rollback',
+        'render_error'
+      ];
+      for (const kind of v11Events) {
+        expect(eventKindSchema.safeParse(kind).success).toBe(true);
+      }
+    });
+
+    it('keeps docs/PROTOCOL_CONTRACT.md byte-identical across signage-server and signage-node', () => {
+      const serverContract = readFileSync(
+        resolve(import.meta.dirname, '../../../docs/PROTOCOL_CONTRACT.md'),
+        'utf-8'
+      );
+      const siblingRepo = import.meta.dirname.includes('signage-server')
+        ? '../../../../signage-node/docs/PROTOCOL_CONTRACT.md'
+        : '../../../../signage-server/docs/PROTOCOL_CONTRACT.md';
+      const peerContract = readFileSync(resolve(import.meta.dirname, siblingRepo), 'utf-8');
+      expect(serverContract).toBe(peerContract);
     });
   });
 });

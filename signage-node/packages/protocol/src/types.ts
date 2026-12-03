@@ -22,7 +22,48 @@ export type EventKind =
   | 'manifest_reject'
   | 'entry_skipped'
   | 'clock_skew'
-  | 'update_fail';
+  | 'update_fail'
+  // Protocol v1.1 additions (§4)
+  | 'identity_unknown'
+  | 'identity_revoked'
+  | 'asset_corrupt'
+  | 'disk_low'
+  | 'watchdog_restart'
+  | 'update_rollback'
+  | 'render_error';
+
+/**
+ * Kode galat autentikasi mesin-terbaca (PROTOCOL_CONTRACT.md v1.1 §3).
+ */
+export type AuthErrorCode =
+  | 'bad_request_auth'
+  | 'clock_skew'
+  | 'device_not_found'
+  | 'device_revoked'
+  | 'invalid_token'
+  | 'bad_signature'
+  | 'nonce_reused'
+  | 'device_not_paired';
+
+/**
+ * Badan respons galat autentikasi 401/404/409 dari rute perangkat (PROTOCOL_CONTRACT.md v1.1 §3).
+ */
+export interface AuthErrorBody {
+  error: string;
+  code: AuthErrorCode;
+  server_time: number;
+}
+
+/**
+ * Respons endpoint tanpa autentikasi `GET /healthz` (PROTOCOL_CONTRACT.md §11 & SECURITY.md SV-17).
+ */
+export interface HealthzResponse {
+  status: 'pass' | 'fail';
+  timestamp: number;
+  database: 'connected' | 'down';
+  uptime_s?: number;
+  sig_ver?: number[];
+}
 
 export interface Capabilities {
   codecs: string[];

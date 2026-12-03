@@ -1,0 +1,28 @@
+{
+  "pass_minimal": {
+    "status": 200,
+    "body": {
+      "status": "pass",
+      "timestamp": 1765000000000,
+      "database": "connected"
+    }
+  },
+  "pass_with_uptime": {
+    "status": 200,
+    "body": {
+      "status": "pass",
+      "timestamp": 1765000000000,
+      "uptime_s": 3600,
+      "database": "connected",
+      "sig_ver": [1, 2]
+    }
+  },
+  "down": {
+    "status": 503,
+    "body": {
+      "status": "fail",
+      "timestamp": 1765000000000,
+      "database": "down"
+    }
+  }
+}

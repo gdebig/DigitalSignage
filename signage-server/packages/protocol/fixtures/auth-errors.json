@@ -1,0 +1,66 @@
+{
+  "bad_request_auth": {
+    "status": 401,
+    "body": {
+      "error": "Missing or malformed device authentication headers",
+      "code": "bad_request_auth",
+      "server_time": 1765000000000
+    }
+  },
+  "clock_skew": {
+    "status": 401,
+    "body": {
+      "error": "Timestamp outside clock skew tolerance (±5m)",
+      "code": "clock_skew",
+      "server_time": 1765000000000
+    }
+  },
+  "device_not_found": {
+    "status": 401,
+    "body": {
+      "error": "Device not found",
+      "code": "device_not_found",
+      "server_time": 1765000000000
+    }
+  },
+  "device_revoked": {
+    "status": 401,
+    "body": {
+      "error": "Device token revoked",
+      "code": "device_revoked",
+      "server_time": 1765000000000
+    }
+  },
+  "invalid_token": {
+    "status": 401,
+    "body": {
+      "error": "Invalid device token",
+      "code": "invalid_token",
+      "server_time": 1765000000000
+    }
+  },
+  "bad_signature": {
+    "status": 401,
+    "body": {
+      "error": "Invalid cryptographic signature",
+      "code": "bad_signature",
+      "server_time": 1765000000000
+    }
+  },
+  "nonce_reused": {
+    "status": 409,
+    "body": {
+      "error": "Nonce already used within tolerance window",
+      "code": "nonce_reused",
+      "server_time": 1765000000000
+    }
+  },
+  "device_not_paired": {
+    "status": 404,
+    "body": {
+      "error": "Device is not paired to any screen",
+      "code": "device_not_paired",
+      "server_time": 1765000000000
+    }
+  }
+}

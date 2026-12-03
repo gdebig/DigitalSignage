@@ -72,9 +72,13 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
 
 ## Fase 0 — Hotfix ketahanan (kerjakan lebih dulu; node bergantung padanya)
 
-- [ ] **S0-1 Kontrak v1.1 + fixture** (`docs/PROTOCOL_CONTRACT.md`, `packages/protocol`)
+- [x] **S0-1 Kontrak v1.1 + fixture** (`docs/PROTOCOL_CONTRACT.md`, `packages/protocol`)
   - Salin `PROTOCOL_CONTRACT.md` v1.1 (identik dengan repo node); tambah tipe `AuthErrorBody`/`AuthErrorCode`, fixture JSON per kode, skema respons `/healthz`.
   - Selesai bila: `pnpm test:contract` memvalidasi fixture; berkas kontrak identik byte-per-byte dengan repo node (`diff` kosong).
+  - **Rencana singkat S0-1 (2026-12-03):**
+    1. Tulis uji kontrak `S0-1` pada `packages/protocol/test/contract.test.ts` lebih dulu (TDD Red): memvalidasi 8 kode `AuthErrorCode` + `AuthErrorBody` dari `fixtures/auth-errors.json`, memvalidasi `fixtures/healthz.json` terhadap `healthzResponseSchema`, memvalidasi `EventKind` v1.1, serta memastikan `docs/PROTOCOL_CONTRACT.md` identik byte-per-byte dengan `signage-node`.
+    2. Tambahkan `AuthErrorCode`, `AuthErrorBody`, `HealthzResponse`, `EventKind` v1.1 (`types.ts` & `schemas.ts`) dan berkas fixture JSON (`fixtures/auth-errors.json`, `fixtures/healthz.json`) pada `signage-server/packages/protocol` serta sinkronkan identik ke `signage-node/packages/protocol`.
+    3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo + cek `diff` kosong, tandai `[x]`, dan commit `S0-1`.
 
 - [ ] **S0-2 `db.json` atomik** (S-02; `apps/server/src/db/database.ts`, `index.ts`)
   - Ganti `persist()` dengan penanda-kotor + `flush()` ter-debounce (500 ms) sesuai ARCHITECTURE §4.1: tmp → `fsync` → salin `.bak` → `rename` → `fsync` direktori, izin `0600`. `loadFromDisk()`: utama → `.bak` → **throw** (server menolak start dengan pesan jelas; jangan mulai kosong). Pindahkan `last_screenshot` ke `STORAGE_DIR/screenshots/<screen_id>.jpg` (tmp+rename); `Screen` menyimpan path/`last_screenshot_at`; migrasi sekali: bila `db.json` lama memuat `last_screenshot`, ekstrak ke berkas. `saveScreen` untuk heartbeat tidak memaksa tulis segera. `index.ts`: `db.flush()` pada SIGTERM/SIGINT.

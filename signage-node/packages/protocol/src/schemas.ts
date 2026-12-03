@@ -25,8 +25,41 @@ export const eventKindSchema = z.enum([
   'manifest_reject',
   'entry_skipped',
   'clock_skew',
-  'update_fail'
+  'update_fail',
+  // Protocol v1.1 additions (§4)
+  'identity_unknown',
+  'identity_revoked',
+  'asset_corrupt',
+  'disk_low',
+  'watchdog_restart',
+  'update_rollback',
+  'render_error'
 ]);
+
+export const authErrorCodeSchema = z.enum([
+  'bad_request_auth',
+  'clock_skew',
+  'device_not_found',
+  'device_revoked',
+  'invalid_token',
+  'bad_signature',
+  'nonce_reused',
+  'device_not_paired'
+]);
+
+export const authErrorBodySchema = z.object({
+  error: z.string().min(1),
+  code: authErrorCodeSchema,
+  server_time: z.number().int().positive()
+});
+
+export const healthzResponseSchema = z.object({
+  status: z.enum(['pass', 'fail']),
+  timestamp: z.number().int().positive(),
+  database: z.enum(['connected', 'down']),
+  uptime_s: z.number().int().nonnegative().optional(),
+  sig_ver: z.array(z.number().int().positive()).optional()
+});
 
 export const capabilitiesSchema = z.object({
   codecs: z.array(z.string()),
