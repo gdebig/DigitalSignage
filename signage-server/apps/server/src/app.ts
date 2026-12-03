@@ -142,8 +142,17 @@ export function buildApp(config: Config): FastifyInstance {
   (app as any).mediaService = mediaService;
   (app as any).captchaService = captchaService;
 
-  // S0-2: pastikan perubahan tertunda db.json di-flush atomik saat Fastify ditutup
+  // S0-3: pembersihan nonce kadaluarsa dijalankan oleh app (satu-satunya pemilik state)
+  const nonceCleanupTimer = setInterval(() => {
+    db.cleanExpiredNonces();
+  }, 60_000);
+  if (typeof nonceCleanupTimer.unref === 'function') {
+    nonceCleanupTimer.unref();
+  }
+
+  // S0-2 / S0-3: hentikan timer & pastikan perubahan tertunda db.json di-flush atomik saat Fastify ditutup
   app.addHook('onClose', async () => {
+    clearInterval(nonceCleanupTimer);
     db.close();
   });
 

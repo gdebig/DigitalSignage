@@ -89,9 +89,14 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
     3. Perbarui `apps/server/src/app.ts` (`POST /api/v1/player/uploads`, `GET /api/v1/screens/:id/screenshot`, hook `onClose` -> `db.close()`), `realtime/service.ts` (`screenshot`), dan `index.ts` (`db.flush()` pada `SIGTERM`/`SIGINT`).
     4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo, tandai `[x]`, dan commit `S0-2`.
 
-- [ ] **S0-3 Satu penulis state** (S-03; `worker.ts`)
+- [x] **S0-3 Satu penulis state** (S-03; `worker.ts`)
   - Hapus `new Database(...)` + penulisan di worker; hapus pemeriksa offline ganda (tetap di `RealtimeService`). Worker hanya tugas berkas (pembersihan nonce kadaluarsa dipindah ke `app`).
   - Selesai bila: dua proses (`app`+`worker`) berjalan bersamaan dan pairing baru tidak pernah hilang (uji integrasi); `grep` tidak menemukan `new Database` di `worker.ts`.
+  - **Rencana singkat S0-3 (2026-12-03):**
+    1. Tulis uji `apps/server/test/worker.test.ts` lebih dulu (TDD Red): (a) cek statis `worker.ts` tidak mengandung `new Database`, `saveScreen`, atau penulisan `db.json`; (b) uji pemeliharaan berkas `runFileMaintenance()` membersihkan `.part` yatim tanpa menyentuh `db.json` atau media aktif; (c) uji integrasi dua proses nyata (`app` + child process `worker`) berjalan serentak pada `STORAGE_DIR` yang sama sambil melakukan pairing perangkat baru dan verifikasi data pairing tidak pernah tertimpa/hilang saat muat ulang.
+    2. Hapus `Database` dan loop pemeriksa offline ganda dari `apps/server/src/worker.ts`; jadikan worker khusus pemeliharaan berkas (`media/.parts/*.part` yatim).
+    3. Pindahkan pembersihan nonce kadaluarsa berkala (`db.cleanExpiredNonces()`) ke `apps/server/src/app.ts` (dibersihkan pada hook `onClose`).
+    4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, tandai `[x]`, dan commit `S0-3`.
 
 - [ ] **S0-4 Perbaikan WebSocket** (S-04; `realtime/service.ts`)
   - `hello` menutup klien lama (`terminate`/close 4000); `close` hanya menghapus entri bila `clients.get(id)?.ws === ws`; lacak `pong` (`lastPongAt`), tutup bila > 2×`WS_PING_INTERVAL_SECONDS`; `deliverPendingCommands` mencari klien milik soket saat ini.

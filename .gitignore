@@ -40,11 +40,17 @@ src-tauri/target/
 
 # Runtime data, local DB & uploaded media assets (auto-created on fresh startup)
 data/db.json
+data/db.json.bak
+data/db.json.*.tmp
 data/signing-key.json
 data/media/*
+data/screenshots/
 signage-server/data/db.json
+signage-server/data/db.json.bak
+signage-server/data/db.json.*.tmp
 signage-server/data/signing-key.json
 signage-server/data/media/*
+signage-server/data/screenshots/
 !signage-server/data/.gitkeep
 !signage-server/data/media/.gitkeep
 
