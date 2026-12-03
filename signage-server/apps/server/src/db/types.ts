@@ -71,6 +71,7 @@ export interface Screen {
   policy?: Policy | null;
   root_item_id?: string | null;
   last_screenshot?: string | null;
+  last_screenshot_path?: string | null;
   last_screenshot_at?: number | null;
   created_at: number;
 }

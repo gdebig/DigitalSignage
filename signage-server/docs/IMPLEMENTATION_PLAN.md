@@ -80,9 +80,14 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
     2. Tambahkan `AuthErrorCode`, `AuthErrorBody`, `HealthzResponse`, `EventKind` v1.1 (`types.ts` & `schemas.ts`) dan berkas fixture JSON (`fixtures/auth-errors.json`, `fixtures/healthz.json`) pada `signage-server/packages/protocol` serta sinkronkan identik ke `signage-node/packages/protocol`.
     3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo + cek `diff` kosong, tandai `[x]`, dan commit `S0-1`.
 
-- [ ] **S0-2 `db.json` atomik** (S-02; `apps/server/src/db/database.ts`, `index.ts`)
+- [x] **S0-2 `db.json` atomik** (S-02; `apps/server/src/db/database.ts`, `index.ts`)
   - Ganti `persist()` dengan penanda-kotor + `flush()` ter-debounce (500 ms) sesuai ARCHITECTURE §4.1: tmp → `fsync` → salin `.bak` → `rename` → `fsync` direktori, izin `0600`. `loadFromDisk()`: utama → `.bak` → **throw** (server menolak start dengan pesan jelas; jangan mulai kosong). Pindahkan `last_screenshot` ke `STORAGE_DIR/screenshots/<screen_id>.jpg` (tmp+rename); `Screen` menyimpan path/`last_screenshot_at`; migrasi sekali: bila `db.json` lama memuat `last_screenshot`, ekstrak ke berkas. `saveScreen` untuk heartbeat tidak memaksa tulis segera. `index.ts`: `db.flush()` pada SIGTERM/SIGINT.
   - Selesai bila: uji — (a) simulasi crash di tengah `flush` (potong `.tmp`/`db.json`) → boot memakai `.bak` dengan data valid; (b) kedua berkas rusak → proses keluar dengan kode ≠ 0 dan pesan jelas; (c) 1000 `saveScreen` dalam 1 dtk → ≤ 3 tulisan; (d) `db.json` tidak memuat base64. (T-10, T-19)
+  - **Rencana singkat S0-2 (2026-12-03):**
+    1. Tulis uji `apps/server/test/database.test.ts` lebih dulu (TDD Red) mencakup kriteria (a) recovery `.bak` saat `db.json` terpotong, (b) `throw` jelas saat `db.json` & `.bak` rusak, (c) 1000 `saveScreen` dalam 1 dtk → ≤ 3 tulisan disk, (d) ekstraksi/penyimpanan screenshot ke `screenshots/<id>.jpg` (tmp+rename) + migrasi `db.json` lama sehingga `db.json` bebas base64.
+    2. Perbarui `apps/server/src/db/types.ts` (tambah `last_screenshot_path`) dan `apps/server/src/db/database.ts`: ganti `persist()` dengan `markDirty()` + `flush()` ter-debounce 500 ms atomik (`db.json.<pid>.tmp` → `fsync` → `.bak` → `rename` → `fsync` dir, `0600`), `loadFromDisk()` dengan fallback `.bak` lalu `throw` fail-closed, `saveScreenScreenshot()` / `readScreenScreenshotDataUrl()` + migrasi base64 sekali jalan, serta `close()` untuk flush final.
+    3. Perbarui `apps/server/src/app.ts` (`POST /api/v1/player/uploads`, `GET /api/v1/screens/:id/screenshot`, hook `onClose` -> `db.close()`), `realtime/service.ts` (`screenshot`), dan `index.ts` (`db.flush()` pada `SIGTERM`/`SIGINT`).
+    4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo, tandai `[x]`, dan commit `S0-2`.
 
 - [ ] **S0-3 Satu penulis state** (S-03; `worker.ts`)
   - Hapus `new Database(...)` + penulisan di worker; hapus pemeriksa offline ganda (tetap di `RealtimeService`). Worker hanya tugas berkas (pembersihan nonce kadaluarsa dipindah ke `app`).

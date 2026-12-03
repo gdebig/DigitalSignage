@@ -219,9 +219,7 @@ export class RealtimeService {
     } else if (t === 'screenshot') {
       const screen = (client.screenId ? this.db.getScreenById(client.screenId) : null) || this.db.getScreenByDeviceId(client.deviceId);
       if (screen && p?.data) {
-        screen.last_screenshot = p.data;
-        screen.last_screenshot_at = p.captured_at || Date.now();
-        this.db.saveScreen(screen);
+        this.db.saveScreenScreenshot(screen.id, String(p.data), p.captured_at || Date.now());
       }
       ws.send(JSON.stringify({ v: 1, t: 'ack', id, ts: Date.now(), p: {} }));
     }

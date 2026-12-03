@@ -142,6 +142,11 @@ export function buildApp(config: Config): FastifyInstance {
   (app as any).mediaService = mediaService;
   (app as any).captchaService = captchaService;
 
+  // S0-2: pastikan perubahan tertunda db.json di-flush atomik saat Fastify ditutup
+  app.addHook('onClose', async () => {
+    db.close();
+  });
+
   const deviceAuthMiddleware = createDeviceAuthMiddleware(db);
 
   // Helper to locate compiled CMS SPA dist directory
@@ -824,9 +829,7 @@ export function buildApp(config: Config): FastifyInstance {
       if (body && body.type === 'screenshot' && body.data) {
         const screen = db.getScreenByDeviceId(device.id);
         if (screen) {
-          screen.last_screenshot = body.data;
-          screen.last_screenshot_at = body.captured_at || Date.now();
-          db.saveScreen(screen);
+          db.saveScreenScreenshot(screen.id, String(body.data), body.captured_at || Date.now());
         }
       }
       return { ok: true, message: 'Upload received successfully' };
@@ -928,7 +931,7 @@ export function buildApp(config: Config): FastifyInstance {
     return {
       screen_id: screen.id,
       screen_name: screen.name,
-      screenshot: screen.last_screenshot || null,
+      screenshot: db.readScreenScreenshotDataUrl(screen.id),
       captured_at: screen.last_screenshot_at || null
     };
   });

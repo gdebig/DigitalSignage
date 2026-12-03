@@ -1576,6 +1576,9 @@ describe('SEC-T10 & SEC-T11: Production Secrets Guard, *_FILE Loader, 0700/0600 
         const deviceToken = pollRes.json().device_token as string;
         expect(deviceToken).toMatch(/^dev_tok_/);
 
+        // S0-2: flush debounced writes before inspecting db.json on disk
+        (app as any).db.flush();
+
         // Verify db.json on disk contains ZERO plaintext device token (no dev_tok_, no raw_token, no pairing.device_token)
         const rawDbContent = readFileSync(dbFilePath, 'utf-8');
         expect(rawDbContent).not.toContain(deviceToken);

@@ -17,6 +17,8 @@ async function main() {
       console.log(`\n[signage-server] Menerima sinyal ${signal}, menghentikan server secara bersih...`);
       try {
         (app as any).realtimeService.close();
+        // S0-2: flush atomik terakhir sebelum proses berhenti
+        (app as any).db.flush();
         await app.close();
         console.log('[signage-server] Server berhasil dihentikan.');
         process.exit(0);

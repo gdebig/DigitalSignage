@@ -1,13 +1,24 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { safeJoin } from '../security/safe-join.js';
-import { ensureSecureDir, hashDeviceToken, writeSecureFile } from '../security/secrets.js';
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync
+} from 'node:fs';
+import { basename } from 'node:path';
+import { safeJoin, safeJoinExistingFile } from '../security/safe-join.js';
+import { ensureSecureDir, hashDeviceToken } from '../security/secrets.js';
 import type {
   User,
   Session,
   Screen,
   ScreenGroup,
   Playlist,
-  PlaylistItem,
   Device,
   Pairing,
   MediaItem,
@@ -17,6 +28,113 @@ import type {
   AuditRecord,
   PendingCommand
 } from './types.js';
+
+const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024; // 2 MiB (SV-13)
+const DEFAULT_FLUSH_DEBOUNCE_MS = 500;
+
+function fsyncPath(filePath: string): void {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, 'r');
+    fsyncSync(fd);
+  } catch {
+    // Abaikan hanya pada sistem berkas/OS yang tidak mendukung fsync pada target ini
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function writeAtomicSecureBytes(targetPath: string, data: Buffer, parentDir: string): void {
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  let fd: number | null = null;
+  try {
+    fd = openSync(tmpPath, 'w', 0o600);
+    let offset = 0;
+    while (offset < data.length) {
+      const written = writeSync(fd, data, offset, data.length - offset);
+      if (written <= 0) break;
+      offset += written;
+    }
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    try {
+      chmodSync(tmpPath, 0o600);
+    } catch {
+      // ignore non-POSIX
+    }
+    renameSync(tmpPath, targetPath);
+    try {
+      chmodSync(targetPath, 0o600);
+    } catch {
+      // ignore non-POSIX
+    }
+    fsyncPath(parentDir);
+  } catch (err) {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      if (existsSync(tmpPath)) unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function sanitizeScreenIdForFile(screenId: string): string {
+  const clean = String(screenId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^\.+/, '');
+  return clean || 'screen';
+}
+
+function decodeScreenshotData(raw: string): { buffer: Buffer; mime: string } | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const dataUrlMatch = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+  let base64Body: string;
+  let mime = 'image/jpeg';
+  if (dataUrlMatch) {
+    mime = dataUrlMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUrlMatch[1].toLowerCase();
+    base64Body = dataUrlMatch[2].replace(/\s+/g, '');
+  } else {
+    base64Body = trimmed.replace(/\s+/g, '');
+  }
+  const buffer = Buffer.from(base64Body, 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_SCREENSHOT_BYTES) {
+    return null;
+  }
+  return { buffer, mime };
+}
+
+function isValidDbSnapshot(data: unknown): data is Record<string, any> {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return false;
+  }
+  const obj = data as Record<string, unknown>;
+  const arrayKeys = ['users', 'screens', 'groups', 'playlists', 'devices', 'pairings', 'media', 'auditLogs'];
+  let hasAtLeastOneExpectedKey = false;
+  for (const key of arrayKeys) {
+    if (key in obj) {
+      hasAtLeastOneExpectedKey = true;
+      if (!Array.isArray(obj[key])) return false;
+    }
+  }
+  return hasAtLeastOneExpectedKey;
+}
 
 export class Database {
   users = new Map<string, User>();
@@ -34,90 +152,336 @@ export class Database {
   signingKeys = new Map<string, any>();
   pendingCommands = new Map<string, PendingCommand>();
 
+  private storageDir?: string;
   private dbFilePath?: string;
+  private bakFilePath?: string;
+  private screenshotsDir?: string;
 
-  constructor(storageDir?: string) {
+  private dirty = false;
+  private flushTimer: NodeJS.Timeout | null = null;
+  private flushCount = 0;
+  private readonly debounceMs: number;
+
+  constructor(storageDir?: string, options?: { debounceMs?: number }) {
+    this.debounceMs = options?.debounceMs ?? DEFAULT_FLUSH_DEBOUNCE_MS;
     this.initDefaults();
     if (storageDir) {
+      // SV-15 / SEC-T11: direktori data wajib 0700
+      ensureSecureDir(storageDir);
+      this.storageDir = storageDir;
+      this.dbFilePath = safeJoin(storageDir, 'db.json');
+      this.bakFilePath = safeJoin(storageDir, 'db.json.bak');
+      this.screenshotsDir = safeJoin(storageDir, 'screenshots');
+      this.loadFromDisk();
+    }
+  }
+
+  private parseSnapshotFile(filePath: string): Record<string, any> {
+    const content = readFileSync(filePath, 'utf-8');
+    const parsed = JSON.parse(content);
+    if (!isValidDbSnapshot(parsed)) {
+      throw new Error(`Struktur JSON tidak valid pada ${filePath}`);
+    }
+    return parsed;
+  }
+
+  private applySnapshot(data: Record<string, any>): boolean {
+    let needsMigrationFlush = false;
+
+    if (Array.isArray(data.users)) {
+      this.users.clear();
+      for (const u of data.users) this.users.set(u.id, u);
+    }
+    if (Array.isArray(data.groups)) {
+      this.groups.clear();
+      for (const g of data.groups) this.groups.set(g.id, g);
+    }
+    if (Array.isArray(data.screens)) {
+      this.screens.clear();
+      for (const s of data.screens) {
+        // S0-2: migrasi sekali — ekstrak `last_screenshot` base64 dari db.json lama ke berkas terpisah
+        if (s.last_screenshot && typeof s.last_screenshot === 'string') {
+          const savedPath = this.writeScreenshotFile(s.id, s.last_screenshot);
+          if (savedPath) {
+            s.last_screenshot_path = savedPath;
+          }
+          delete s.last_screenshot;
+          needsMigrationFlush = true;
+        }
+        this.screens.set(s.id, s);
+      }
+    }
+    if (Array.isArray(data.playlists)) {
+      this.playlists.clear();
+      for (const p of data.playlists) this.playlists.set(p.id, p);
+    }
+    if (Array.isArray(data.devices)) {
+      this.devices.clear();
+      for (const d of data.devices) {
+        // SV-15 / SC-15: migrasikan token perangkat plaintext lama menjadi token_hash dan hapus raw_token
+        if (d.raw_token) {
+          if (!d.token_hash) {
+            d.token_hash = hashDeviceToken(String(d.raw_token));
+          }
+          delete d.raw_token;
+          needsMigrationFlush = true;
+        }
+        this.devices.set(d.id, d);
+      }
+    }
+    if (Array.isArray(data.pairings)) {
+      this.pairings.clear();
+      for (const p of data.pairings) {
+        if (p.device_token) {
+          delete p.device_token;
+          needsMigrationFlush = true;
+        }
+        this.pairings.set(p.id, p);
+      }
+    }
+    if (Array.isArray(data.media)) {
+      this.media.clear();
+      for (const m of data.media) this.media.set(m.id, m);
+    }
+    if (Array.isArray(data.auditLogs)) {
+      this.auditLogs = data.auditLogs;
+    }
+
+    return needsMigrationFlush;
+  }
+
+  private loadFromDisk(): void {
+    if (!this.dbFilePath || !this.bakFilePath) return;
+
+    const hasPrimary = existsSync(this.dbFilePath);
+    const hasBackup = existsSync(this.bakFilePath);
+
+    // Instalasi baru: belum ada db.json maupun db.json.bak → buat berkas awal 0600
+    if (!hasPrimary && !hasBackup) {
+      this.dirty = true;
+      this.flush();
+      return;
+    }
+
+    let primaryError: unknown = null;
+    if (hasPrimary) {
       try {
-        // SV-15 / SEC-T11: direktori data wajib 0700
-        ensureSecureDir(storageDir);
-        this.dbFilePath = safeJoin(storageDir, 'db.json');
-        this.loadFromDisk();
+        const data = this.parseSnapshotFile(this.dbFilePath);
+        const migrated = this.applySnapshot(data);
+        if (migrated) {
+          this.dirty = true;
+          this.flush();
+        }
+        return;
       } catch (err) {
-        console.warn('Failed to initialize database storage path:', err);
+        primaryError = err;
+        console.warn('[S0-2] db.json utama rusak/tidak dapat dibaca, mencoba pemulihan dari db.json.bak:', err);
       }
     }
-  }
 
-  private loadFromDisk() {
-    if (!this.dbFilePath || !existsSync(this.dbFilePath)) return;
-    let migratedPlaintextTokens = false;
-    try {
-      const content = readFileSync(this.dbFilePath, 'utf-8');
-      const data = JSON.parse(content);
-      if (Array.isArray(data.users)) for (const u of data.users) this.users.set(u.id, u);
-      if (Array.isArray(data.screens)) for (const s of data.screens) this.screens.set(s.id, s);
-      if (Array.isArray(data.groups)) for (const g of data.groups) this.groups.set(g.id, g);
-      if (Array.isArray(data.playlists)) for (const p of data.playlists) this.playlists.set(p.id, p);
-      if (Array.isArray(data.devices)) {
-        for (const d of data.devices) {
-          // SV-15 / SC-15: migrasikan token perangkat plaintext lama menjadi token_hash dan hapus raw_token
-          if (d.raw_token) {
-            if (!d.token_hash) {
-              d.token_hash = hashDeviceToken(String(d.raw_token));
-            }
-            delete d.raw_token;
-            migratedPlaintextTokens = true;
-          }
-          this.devices.set(d.id, d);
-        }
+    if (hasBackup) {
+      try {
+        const bakData = this.parseSnapshotFile(this.bakFilePath);
+        this.applySnapshot(bakData);
+        console.warn('[S0-2] Pemulihan db.json dari db.json.bak berhasil; menulis ulang db.json utama.');
+        this.dirty = true;
+        this.flush();
+        return;
+      } catch (bakErr: any) {
+        throw new Error(
+          `[S0-2] Fatal: db.json dan db.json.bak keduanya rusak atau tidak dapat dibaca (${this.dbFilePath}). ` +
+            `Primary: ${primaryError instanceof Error ? primaryError.message : String(primaryError)}; ` +
+            `Backup: ${bakErr?.message || String(bakErr)}. Server menolak start untuk mencegah kehilangan data.`
+        );
       }
-      if (Array.isArray(data.pairings)) {
-        for (const p of data.pairings) {
-          if (p.device_token) {
-            delete p.device_token;
-            migratedPlaintextTokens = true;
-          }
-          this.pairings.set(p.id, p);
-        }
-      }
-      if (Array.isArray(data.media)) for (const m of data.media) this.media.set(m.id, m);
-      if (Array.isArray(data.auditLogs)) this.auditLogs = data.auditLogs;
-      if (migratedPlaintextTokens) {
-        this.persist();
-      }
-    } catch (err) {
-      console.warn('Failed to load db.json from disk:', err);
     }
+
+    throw new Error(
+      `[S0-2] Fatal: db.json rusak dan tidak ada cadangan db.json.bak (${this.dbFilePath}): ` +
+        `${primaryError instanceof Error ? primaryError.message : String(primaryError)}. Server menolak start.`
+    );
   }
 
-  private persist() {
+  /**
+   * S0-2 / ARCHITECTURE §4.1:
+   * `persist()` hanya menandai dirty dan menjadwalkan `flush()` ter-debounce 500 ms.
+   * Heartbeat atau burst `saveScreen` tidak memaksa tulis sinkron setiap panggilan.
+   */
+  private persist(): void {
     if (!this.dbFilePath) return;
+    this.dirty = true;
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        this.flush();
+      }, this.debounceMs);
+      if (typeof this.flushTimer.unref === 'function') {
+        this.flushTimer.unref();
+      }
+    }
+  }
+
+  /**
+   * S0-2 / ARCHITECTURE §4.1:
+   * Penulisan atomik: tmp (`0600`) → `fsync` → salin `db.json` lama ke `.bak` (`0600`) → `rename` → `fsync` direktori.
+   */
+  public flush(): boolean {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (!this.dbFilePath || !this.bakFilePath || !this.storageDir || !this.dirty) {
+      return false;
+    }
+
+    // SV-15 / SEC-T11 / S0-2: pastikan tidak pernah menulis raw_token, pairing.device_token, atau base64 last_screenshot
+    const sanitizedScreens = Array.from(this.screens.values()).map((s) => {
+      const { last_screenshot: _ignoredBlob, ...rest } = s;
+      return rest;
+    });
+    const sanitizedDevices = Array.from(this.devices.values()).map((d) => {
+      const { raw_token: _ignored, ...rest } = d;
+      return rest;
+    });
+    const sanitizedPairings = Array.from(this.pairings.values()).map((p) => {
+      const { device_token: _ignored, ...rest } = p;
+      return rest;
+    });
+
+    const data = {
+      users: Array.from(this.users.values()),
+      screens: sanitizedScreens,
+      groups: Array.from(this.groups.values()),
+      playlists: Array.from(this.playlists.values()),
+      devices: sanitizedDevices,
+      pairings: sanitizedPairings,
+      media: Array.from(this.media.values()),
+      auditLogs: this.auditLogs.slice(-200)
+    };
+
+    const payloadBytes = Buffer.from(JSON.stringify(data, null, 2), 'utf-8');
+    const tmpPath = safeJoin(this.storageDir, `db.json.${process.pid}.tmp`);
+
+    let fd: number | null = null;
     try {
-      // SV-15 / SEC-T11: pastikan tidak pernah menulis raw_token atau pairing.device_token plaintext ke disk
-      const sanitizedDevices = Array.from(this.devices.values()).map((d) => {
-        const { raw_token: _ignored, ...rest } = d;
-        return rest;
-      });
-      const sanitizedPairings = Array.from(this.pairings.values()).map((p) => {
-        const { device_token: _ignored, ...rest } = p;
-        return rest;
-      });
-      const data = {
-        users: Array.from(this.users.values()),
-        screens: Array.from(this.screens.values()),
-        groups: Array.from(this.groups.values()),
-        playlists: Array.from(this.playlists.values()),
-        devices: sanitizedDevices,
-        pairings: sanitizedPairings,
-        media: Array.from(this.media.values()),
-        auditLogs: this.auditLogs.slice(-200)
-      };
-      // SV-15 / SEC-T11: tulis db.json dengan izin ketat 0600
-      writeSecureFile(this.dbFilePath, JSON.stringify(data, null, 2));
+      // 1. Tulis ke db.json.<pid>.tmp dengan izin 0600 + fsync
+      fd = openSync(tmpPath, 'w', 0o600);
+      let offset = 0;
+      while (offset < payloadBytes.length) {
+        const written = writeSync(fd, payloadBytes, offset, payloadBytes.length - offset);
+        if (written <= 0) break;
+        offset += written;
+      }
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = null;
+      try {
+        chmodSync(tmpPath, 0o600);
+      } catch {
+        // ignore non-POSIX
+      }
+
+      // 2. Salin db.json lama yang valid ke db.json.bak (izin 0600 + fsync)
+      if (existsSync(this.dbFilePath)) {
+        try {
+          // Hanya salin ke .bak bila db.json lama valid (jangan timpa .bak sehat dengan berkas rusak)
+          this.parseSnapshotFile(this.dbFilePath);
+          copyFileSync(this.dbFilePath, this.bakFilePath);
+          try {
+            chmodSync(this.bakFilePath, 0o600);
+          } catch {
+            // ignore non-POSIX
+          }
+          fsyncPath(this.bakFilePath);
+        } catch {
+          // db.json saat ini sedang rusak (mis. saat pemulihan) — pertahankan .bak yang ada
+        }
+      }
+
+      // 3. Rename atomik tmp -> db.json + fsync direktori
+      renameSync(tmpPath, this.dbFilePath);
+      try {
+        chmodSync(this.dbFilePath, 0o600);
+      } catch {
+        // ignore non-POSIX
+      }
+      fsyncPath(this.storageDir);
+
+      this.dirty = false;
+      this.flushCount += 1;
+      return true;
     } catch (err) {
-      console.warn('Failed to persist db.json:', err);
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  public getFlushCount(): number {
+    return this.flushCount;
+  }
+
+  public close(): void {
+    this.flush();
+  }
+
+  private writeScreenshotFile(screenId: string, base64OrDataUrl: string): string | null {
+    if (!this.screenshotsDir) return null;
+    const decoded = decodeScreenshotData(base64OrDataUrl);
+    if (!decoded) return null;
+
+    ensureSecureDir(this.screenshotsDir);
+    const safeName = `${sanitizeScreenIdForFile(screenId)}.jpg`;
+    const targetPath = safeJoin(this.screenshotsDir, safeName);
+    writeAtomicSecureBytes(targetPath, decoded.buffer, this.screenshotsDir);
+    return targetPath;
+  }
+
+  /**
+   * S0-2: Simpan screenshot layar ke `STORAGE_DIR/screenshots/<screen_id>.jpg` secara atomik (tmp+rename),
+   * tidak pernah menyimpan blob base64 di `db.json`.
+   */
+  public saveScreenScreenshot(screenId: string, base64OrDataUrl: string, capturedAt = Date.now()): Screen | null {
+    const screen = this.screens.get(screenId);
+    if (!screen) return null;
+
+    const savedPath = this.writeScreenshotFile(screenId, base64OrDataUrl);
+    if (savedPath) {
+      screen.last_screenshot_path = savedPath;
+    }
+    delete screen.last_screenshot;
+    screen.last_screenshot_at = capturedAt;
+    this.saveScreen(screen);
+    return screen;
+  }
+
+  public readScreenScreenshotDataUrl(screenId: string): string | null {
+    const screen = this.screens.get(screenId);
+    if (!screen) return null;
+    if (!this.screenshotsDir || !screen.last_screenshot_path) return null;
+
+    const fileName = basename(screen.last_screenshot_path);
+    const safePath = safeJoinExistingFile(this.screenshotsDir, fileName);
+    if (!safePath) return null;
+
+    try {
+      const buf = readFileSync(safePath);
+      const isPng =
+        buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+      const mime = isPng ? 'image/png' : 'image/jpeg';
+      return `data:${mime};base64,${buf.toString('base64')}`;
+    } catch {
+      return null;
     }
   }
 
@@ -222,6 +586,14 @@ export class Database {
   }
 
   saveScreen(screen: Screen): void {
+    // S0-2: pastikan `saveScreen` tidak pernah menyimpan blob base64 ke memory/db.json dan selalu memakai debounce
+    if (screen.last_screenshot && typeof screen.last_screenshot === 'string') {
+      const savedPath = this.writeScreenshotFile(screen.id, screen.last_screenshot);
+      if (savedPath) {
+        screen.last_screenshot_path = savedPath;
+      }
+      delete screen.last_screenshot;
+    }
     this.screens.set(screen.id, screen);
     this.persist();
   }
@@ -409,6 +781,7 @@ export class Database {
   // Audit
   saveAudit(record: AuditRecord): void {
     this.auditLogs.push(record);
+    this.persist();
   }
 
   listAudit(): AuditRecord[] {
