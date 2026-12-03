@@ -341,3 +341,41 @@ describe('SN0-2: HTTPS-Only Server URL & Mandatory CA Fingerprint Validation (NF
     expect(c12.value?.serverUrl).toBe('http://127.0.0.1:3000');
   });
 });
+
+/**
+ * SEC-T32 (SN0-3) — Ikat Loopback 127.0.0.1 (NF-05 / ND-02)
+ * Referensi: signage-node/docs/SECURITY.md §3.1 & §5, signage-node/docs/IMPLEMENTATION_PLAN.md SN0-3.
+ */
+describe('SEC-T32 (SN0-3): Loopback-Only Binding 127.0.0.1 & No LAN Listener (NF-05 / ND-02)', () => {
+  it('removes host: true and bare --host flags; enforces 127.0.0.1 in vite.config.ts, package.json, and README', async () => {
+    const viteConfigRaw = readFileSync(resolve(process.cwd(), 'apps/web/vite.config.ts'), 'utf-8');
+    expect(viteConfigRaw).not.toMatch(/host\s*:\s*true/);
+    expect(viteConfigRaw).not.toContain('0.0.0.0');
+
+    // Evaluate exported Vite config factory and assert BOTH server and preview bind 127.0.0.1
+    const viteMod = await import('../apps/web/vite.config.js');
+    const resolvedCfg =
+      typeof viteMod.default === 'function'
+        ? viteMod.default({ mode: 'production', command: 'serve' })
+        : viteMod.default;
+    expect(resolvedCfg.server?.host).toBe('127.0.0.1');
+    expect(resolvedCfg.preview?.host).toBe('127.0.0.1');
+
+    // Root package.json start:prod MUST bind 127.0.0.1 (never bare --host)
+    const rootPkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf-8'));
+    const startProd: string = rootPkg.scripts['start:prod'] || '';
+    expect(startProd).toContain('--host 127.0.0.1');
+    expect(startProd).not.toMatch(/--host\s+--/);
+    expect(startProd).not.toContain('0.0.0.0');
+
+    // Web package.json dev/preview scripts bind 127.0.0.1
+    const webPkg = JSON.parse(readFileSync(resolve(process.cwd(), 'apps/web/package.json'), 'utf-8'));
+    expect(webPkg.scripts.dev).toContain('--host 127.0.0.1');
+    expect(webPkg.scripts.preview).toContain('--host 127.0.0.1');
+
+    // README explicitly documents that Vite dev/preview server is NOT for production (ND-02)
+    const readme = readFileSync(resolve(process.cwd(), 'README.md'), 'utf-8');
+    expect(readme).toMatch(/127\.0\.0\.1/);
+    expect(readme).toMatch(/dev server.*tidak untuk produksi|tidak untuk produksi/i);
+  });
+});

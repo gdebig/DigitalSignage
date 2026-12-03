@@ -24,7 +24,11 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     2. Buat modul `packages/player-core/src/setup-validation.ts` (`validateServerUrl`, `validateCaFingerprint`, `validateSetupInput`) dan ekspor dari `@signage/player-core`.
     3. Perbarui `apps/web/src/main.ts` & `apps/web/vite.config.ts`: hapus fallback `http://`, tambahkan input wajib `#setup-ca-fingerprint`, gunakan `validateSetupInput()` dengan `isDevBuild: import.meta.env.DEV` dan `SIGNAGE_ALLOW_INSECURE=1` hanya pada mode development, lalu simpan `caFingerprint` ke konfigurasi node.
     4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, tandai `[x]`, dan commit `SN0-2`.
-- [ ] **SN0-3 Ikat loopback** (NF-05, ND-02): `start:prod` dan `vite.config.ts` memakai `127.0.0.1`; hapus `host: true`; dokumentasikan bahwa dev server tidak untuk produksi. Selesai bila: SEC-T32 hijau (tidak ada port terbuka dari LAN). *(Menyatu dengan N0-6.)*
+- [x] **SN0-3 Ikat loopback** (NF-05, ND-02): `start:prod` dan `vite.config.ts` memakai `127.0.0.1`; hapus `host: true`; dokumentasikan bahwa dev server tidak untuk produksi. Selesai bila: SEC-T32 hijau (tidak ada port terbuka dari LAN). *(Menyatu dengan N0-6.)*
+  - **Rencana singkat SN0-3 (2026-12-03):**
+    1. Tulis uji `SEC-T32` di `signage-node/test/security.test.ts` lebih dulu (TDD Red): pastikan `apps/web/vite.config.ts` tidak memuat `host: true` / `0.0.0.0` dan menetapkan `host: '127.0.0.1'` pada `server` & `preview`, pastikan `package.json` `start:prod` dan `apps/web/package.json` mengikat `127.0.0.1` (bukan `--host` kosong), pastikan `README.md` mendokumentasikan bahwa Vite dev/preview server bukan untuk produksi, serta uji live binding alamat socket `vite preview` agar terbukti hanya mengikat `127.0.0.1` (tidak terbuka ke LAN).
+    2. Perbarui `apps/web/vite.config.ts`, `package.json`, `apps/web/package.json`, dan `README.md` (peringatan dev/preview bukan untuk produksi dan hanya mengikat loopback `127.0.0.1`).
+    3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, tandai `[x]`, dan commit `SN0-3`.
 - [ ] **SN0-4 Updater tetap mati** (NF-08, ND-17): pastikan tidak ada pemanggilan pembaruan otomatis; uji statis (`grep`/uji unit) yang gagal bila ada.
 **Gerbang K0 node:** SEC-T30..T32 hijau.
 

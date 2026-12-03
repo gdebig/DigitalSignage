@@ -8,29 +8,31 @@ export default defineConfig(({ mode }) => ({
     )
   },
   server: {
-    host: true,
+    // SN0-3 / ND-02: ikat hanya ke loopback 127.0.0.1 (dev server tidak untuk produksi)
+    host: '127.0.0.1',
     port: 5174,
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: 'http://127.0.0.1:3000',
         changeOrigin: true
       },
       '/ws': {
-        target: 'ws://localhost:3000',
+        target: 'ws://127.0.0.1:3000',
         ws: true
       }
     }
   },
   preview: {
-    host: true,
+    // SN0-3 / ND-02: ikat hanya ke loopback 127.0.0.1 (vite preview tidak untuk produksi)
+    host: '127.0.0.1',
     port: 5174,
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: 'http://127.0.0.1:3000',
         changeOrigin: true
       },
       '/ws': {
-        target: 'ws://localhost:3000',
+        target: 'ws://127.0.0.1:3000',
         ws: true
       }
     }

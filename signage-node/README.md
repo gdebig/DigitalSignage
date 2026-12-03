@@ -318,13 +318,15 @@ Ikuti panduan berikut agar `signage-node` dapat terhubung ke `signage-server` me
 
 ### B. Menjalankan Player Layar Penuh (Kiosk Mode)
 
-#### Cara 1: Menggunakan Perintah `npm start` & Browser Kiosk Native (Sangat Direkomendasikan untuk Produksi)
-1. **Nyalakan Service Web Player**:
+> **Catatan Keamanan (`ND-02` / `SN0-3`):** Vite dev server (`pnpm dev` / `npm start`) dan `vite preview` (`pnpm start:prod`) **hanya untuk pengembangan/pengujian lokal dan tidak untuk produksi**. Kedua skrip tersebut dikunci mengikat loopback `127.0.0.1:5174` saja (tidak boleh diekspos ke LAN / `0.0.0.0`). Pada perangkat produksi, gunakan layanan host lokal terisolasi (`127.0.0.1:5174`) dengan unit `systemd` dan firewall `nftables` sesuai `docs/SECURITY.md`.
+
+#### Cara 1: Menjalankan Secara Lokal (`127.0.0.1:5174`) & Browser Kiosk Native
+1. **Nyalakan Web Player (Loopback `127.0.0.1` saja)**:
    ```bash
    cd signage-node
-   npm start
+   pnpm start:prod
    ```
-   *(Web player akan aktif secara lokal di port `http://localhost:5174`).*
+   *(Web player hanya mendengarkan pada `http://127.0.0.1:5174` — tidak membuka port ke LAN).*
 
 2. **Buka Browser dalam Mode Kiosk Layar Penuh**:
    * **Linux (Ubuntu / Debian / Raspberry Pi OS)**:
