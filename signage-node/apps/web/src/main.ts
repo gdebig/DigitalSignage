@@ -2,7 +2,8 @@ import {
   PlayerCore,
   LockManager,
   ClockManager,
-  SetupGuard
+  SetupGuard,
+  validateSetupInput
 } from '@signage/player-core';
 import { hashSha256Hex, type PinVerifier } from '@signage/protocol';
 import {
@@ -11,6 +12,8 @@ import {
   WebStorageAdapter,
   WebDeviceInfoAdapter
 } from './adapters/web.ts';
+
+declare const __SIGNAGE_ALLOW_INSECURE__: string | undefined;
 
 // Filter noisy unhandled promise rejections from third-party browser extensions
 window.addEventListener('unhandledrejection', (event) => {
@@ -309,7 +312,7 @@ async function bootstrap() {
       fpBox.className = 'fp-box';
       card.appendChild(fpBox);
 
-      const urlLabel = createTextEl('label', 'URL Server CMS', {
+      const urlLabel = createTextEl('label', 'URL Server CMS (wajib https://)', {
         display: 'block',
         textAlign: 'left',
         fontSize: '0.85rem',
@@ -323,6 +326,21 @@ async function bootstrap() {
       urlInput.placeholder = 'https://signage.local';
       urlInput.value = savedConfig?.serverUrl || '';
       card.appendChild(urlInput);
+
+      const caFpLabel = createTextEl('label', 'Sidik Jari Root CA (SHA-256, 64 hex — wajib)', {
+        display: 'block',
+        textAlign: 'left',
+        fontSize: '0.85rem',
+        color: '#94a3b8',
+        marginBottom: '0.35rem'
+      });
+      card.appendChild(caFpLabel);
+      const caFpInput = document.createElement('input');
+      caFpInput.type = 'text';
+      caFpInput.id = 'setup-ca-fingerprint';
+      caFpInput.placeholder = '64 karakter hex SHA-256 Root CA';
+      caFpInput.value = savedConfig?.caFingerprint || '';
+      card.appendChild(caFpInput);
 
       const nameLabel = createTextEl('label', 'Nama Layar Monitor', {
         display: 'block',
@@ -398,29 +416,27 @@ async function bootstrap() {
           return;
         }
 
-        let serverUrl = urlInput.value.trim();
-        const nodeName = nameInput.value.trim();
-        const pin = pinInput.value.trim();
+        const isDevBuild = Boolean((import.meta as any).env?.DEV);
+        const allowInsecure =
+          typeof __SIGNAGE_ALLOW_INSECURE__ !== 'undefined' && __SIGNAGE_ALLOW_INSECURE__ === '1';
 
-        if (!serverUrl) {
-          renderOverlay('URL server tidak boleh kosong!');
+        // SN0-2 / ND-04: validasi ketat https:// dan ca_fingerprint (tanpa fallback http://)
+        const validation = validateSetupInput(
+          {
+            serverUrl: urlInput.value,
+            caFingerprint: caFpInput.value,
+            nodeName: nameInput.value,
+            pin: pinInput.value
+          },
+          { isDevBuild, allowInsecure }
+        );
+
+        if (!validation.ok || !validation.value) {
+          renderOverlay(validation.error || 'Input setup tidak valid.');
           return;
         }
 
-        if (!serverUrl.startsWith('http://') && !serverUrl.startsWith('https://')) {
-          serverUrl = `http://${serverUrl}`;
-        }
-        serverUrl = serverUrl.replace(/\/+$/, '');
-
-        if (!nodeName) {
-          renderOverlay('Nama layar tidak boleh kosong!');
-          return;
-        }
-
-        if (pin.length < 6) {
-          renderOverlay('PIN minimal 6 digit!');
-          return;
-        }
+        const { serverUrl, caFingerprint, nodeName, pin } = validation.value;
 
         stopActivePlayer();
         btnStartSetup.textContent = 'Menghubungkan ke server...';
@@ -460,7 +476,7 @@ async function bootstrap() {
           setupGuard.enterPairingCodeView();
           renderOverlay(undefined, { code: regData.pairing_code, serverUrl });
 
-          pollForPairing(regData.device_id, regData.poll_token, serverUrl, nodeName, pinVerifier);
+          pollForPairing(regData.device_id, regData.poll_token, serverUrl, caFingerprint, nodeName, pinVerifier);
         } catch (err: any) {
           console.error('Setup error:', err);
           renderOverlay(`Gagal menghubungi server (${serverUrl}): ${err.message || 'Network Error'}`);
@@ -492,6 +508,7 @@ async function bootstrap() {
     deviceId: string,
     pollToken: string,
     serverUrl: string,
+    caFingerprint: string,
     nodeName: string,
     pinVerifier: PinVerifier
   ) {
@@ -515,6 +532,7 @@ async function bootstrap() {
 
           savedConfig = {
             serverUrl,
+            caFingerprint,
             nodeName,
             deviceId,
             deviceToken: pollData.device_token,

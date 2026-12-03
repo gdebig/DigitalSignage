@@ -191,3 +191,153 @@ describe('SEC-T30 & SEC-T31: PIN-Gated Setup & Persistent Lockout Across Power L
     expect(lockAfterReboot.getLockoutRemainingSeconds()).toBeLessThanOrEqual(3600);
   });
 });
+
+/**
+ * SN0-2 — Hanya https:// & ca_fingerprint Wajib (NF-03 / ND-04)
+ * Referensi: signage-node/docs/SECURITY.md §3.2, signage-node/docs/IMPLEMENTATION_PLAN.md SN0-2.
+ */
+describe('SN0-2: HTTPS-Only Server URL & Mandatory CA Fingerprint Validation (NF-03 / ND-04)', () => {
+  const VALID_CA_FP = 'a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff';
+  const EMPTY_SHA256_PLACEHOLDER = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+  it('removes automatic http:// fallback from apps/web/src/main.ts and requires ca_fingerprint input', () => {
+    const mainTs = readFileSync(resolve(process.cwd(), 'apps/web/src/main.ts'), 'utf-8');
+    expect(mainTs).not.toContain('`http://${serverUrl}`');
+    expect(mainTs).toContain('validateSetupInput');
+    expect(mainTs).toContain('setup-ca-fingerprint');
+  });
+
+  it('validates >= 10 setup input cases (strict https://, no missing scheme, mandatory non-placeholder ca_fingerprint, dev-only SIGNAGE_ALLOW_INSECURE)', async () => {
+    const playerCore = (await import('../packages/player-core/src/index.js')) as any;
+    expect(typeof playerCore.validateSetupInput).toBe('function');
+    const { validateSetupInput } = playerCore;
+
+    // Case 1: Empty URL -> rejected
+    const c1 = validateSetupInput({
+      serverUrl: '   ',
+      caFingerprint: VALID_CA_FP,
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c1.ok).toBe(false);
+    expect(c1.code).toBe('empty_url');
+
+    // Case 2: Missing scheme (hostname/IP without scheme) -> rejected (NO fallback to http://)
+    const c2 = validateSetupInput({
+      serverUrl: '192.168.1.50:3000',
+      caFingerprint: VALID_CA_FP,
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c2.ok).toBe(false);
+    expect(c2.code).toBe('missing_scheme');
+
+    // Case 3: Missing scheme domain -> rejected
+    const c3 = validateSetupInput({
+      serverUrl: 'signage.internal',
+      caFingerprint: VALID_CA_FP,
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c3.ok).toBe(false);
+    expect(c3.code).toBe('missing_scheme');
+
+    // Case 4: Plain http:// in production/default -> rejected
+    const c4 = validateSetupInput({
+      serverUrl: 'http://signage.internal:3000',
+      caFingerprint: VALID_CA_FP,
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c4.ok).toBe(false);
+    expect(c4.code).toBe('insecure_scheme');
+
+    // Case 5: Plain http:// with SIGNAGE_ALLOW_INSECURE=1 in NON-dev (production) build -> STILL REJECTED (fail-closed!)
+    const c5 = validateSetupInput(
+      {
+        serverUrl: 'http://192.168.1.50:3000',
+        caFingerprint: VALID_CA_FP,
+        nodeName: 'Lobby-01',
+        pin: '654321'
+      },
+      { isDevBuild: false, allowInsecure: true }
+    );
+    expect(c5.ok).toBe(false);
+    expect(c5.code).toBe('insecure_scheme');
+
+    // Case 6: Non-HTTP dangerous scheme (javascript: / file:) -> rejected
+    const c6 = validateSetupInput({
+      serverUrl: 'javascript://alert(1)',
+      caFingerprint: VALID_CA_FP,
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c6.ok).toBe(false);
+    expect(c6.code).toBe('insecure_scheme');
+
+    // Case 7: Credentials embedded in URL -> rejected
+    const c7 = validateSetupInput({
+      serverUrl: 'https://user:pass@signage.internal',
+      caFingerprint: VALID_CA_FP,
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c7.ok).toBe(false);
+    expect(c7.code).toBe('credentials_in_url');
+
+    // Case 8: Empty ca_fingerprint -> rejected
+    const c8 = validateSetupInput({
+      serverUrl: 'https://signage.internal',
+      caFingerprint: '',
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c8.ok).toBe(false);
+    expect(c8.code).toBe('missing_ca_fingerprint');
+
+    // Case 9: Malformed / short ca_fingerprint -> rejected
+    const c9 = validateSetupInput({
+      serverUrl: 'https://signage.internal',
+      caFingerprint: 'not-a-valid-sha256',
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c9.ok).toBe(false);
+    expect(c9.code).toBe('invalid_ca_fingerprint');
+
+    // Case 10: Placeholder SHA-256 (empty string hash) -> rejected
+    const c10 = validateSetupInput({
+      serverUrl: 'https://signage.internal',
+      caFingerprint: EMPTY_SHA256_PLACEHOLDER,
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c10.ok).toBe(false);
+    expect(c10.code).toBe('placeholder_ca_fingerprint');
+
+    // Case 11: Valid https:// URL (with trailing slash) + valid colon-delimited SHA-256 fingerprint -> accepted & normalized
+    const colonFp = VALID_CA_FP.match(/.{2}/g)!.join(':').toUpperCase();
+    const c11 = validateSetupInput({
+      serverUrl: 'https://signage.internal:443///',
+      caFingerprint: `sha256:${colonFp}`,
+      nodeName: 'Lobby-01',
+      pin: '654321'
+    });
+    expect(c11.ok).toBe(true);
+    expect(c11.value?.serverUrl).toBe('https://signage.internal');
+    expect(c11.value?.caFingerprint).toBe(VALID_CA_FP);
+
+    // Case 12: http:// allowed ONLY when BOTH isDevBuild=true AND allowInsecure=true (SIGNAGE_ALLOW_INSECURE=1 in dev)
+    const c12 = validateSetupInput(
+      {
+        serverUrl: 'http://127.0.0.1:3000/',
+        caFingerprint: '',
+        nodeName: 'Dev-Display',
+        pin: '654321'
+      },
+      { isDevBuild: true, allowInsecure: true }
+    );
+    expect(c12.ok).toBe(true);
+    expect(c12.value?.serverUrl).toBe('http://127.0.0.1:3000');
+  });
+});
