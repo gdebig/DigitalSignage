@@ -151,7 +151,7 @@ fn launch_platform_kiosk_browser(target_url: &str) {
 fn main() {
     configure_hardware_acceleration();
 
-    let target_url = "http://localhost:5174/";
+    let target_url = "http://127.0.0.1:5174/";
     launch_platform_kiosk_browser(target_url);
 
     tauri::Builder::default()

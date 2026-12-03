@@ -29,7 +29,11 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     1. Tulis uji `SEC-T32` di `signage-node/test/security.test.ts` lebih dulu (TDD Red): pastikan `apps/web/vite.config.ts` tidak memuat `host: true` / `0.0.0.0` dan menetapkan `host: '127.0.0.1'` pada `server` & `preview`, pastikan `package.json` `start:prod` dan `apps/web/package.json` mengikat `127.0.0.1` (bukan `--host` kosong), pastikan `README.md` mendokumentasikan bahwa Vite dev/preview server bukan untuk produksi, serta uji live binding alamat socket `vite preview` agar terbukti hanya mengikat `127.0.0.1` (tidak terbuka ke LAN).
     2. Perbarui `apps/web/vite.config.ts`, `package.json`, `apps/web/package.json`, dan `README.md` (peringatan dev/preview bukan untuk produksi dan hanya mengikat loopback `127.0.0.1`).
     3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, tandai `[x]`, dan commit `SN0-3`.
-- [ ] **SN0-4 Updater tetap mati** (NF-08, ND-17): pastikan tidak ada pemanggilan pembaruan otomatis; uji statis (`grep`/uji unit) yang gagal bila ada.
+- [x] **SN0-4 Updater tetap mati** (NF-08, ND-17): pastikan tidak ada pemanggilan pembaruan otomatis; uji statis (`grep`/uji unit) yang gagal bila ada.
+  - **Rencana singkat SN0-4 & Gerbang K0 Node (2026-12-03):**
+    1. Tulis uji statis `SN0-4` (`SEC-T42` fase nonaktif) di `signage-node/test/security.test.ts` lebih dulu (TDD Red): memindai seluruh berkas kode & konfigurasi `apps/` dan `packages/` agar gagal jika ditemukan `plugins.updater` di `tauri.conf.json`, dependensi `tauri-plugin-updater` di `Cargo.toml`, atau pemanggilan `/updates/`, `tauri_plugin_updater`, `@tauri-apps/plugin-updater`, maupun `checkUpdate`.
+    2. Hapus blok `plugins.updater` (termasuk `pubkey` tiruan & endpoint `/updates/...`) dari `apps/desktop/src-tauri/tauri.conf.json` serta hapus `tauri-plugin-updater` dari `apps/desktop/src-tauri/Cargo.toml`; arahkan `devUrl`/`target_url` ke `http://127.0.0.1:5174`.
+    3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node` dan `signage-server`, susun `signage-node/reports/k0.md`, tandai `SN0-4` `[x]`, dan commit.
 **Gerbang K0 node:** SEC-T30..T32 hijau.
 
 ### K1 — Pengerasan penuh (menyatu dengan Fase 1)

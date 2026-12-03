@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { buildApp } from '../../signage-server/apps/server/src/app.js';
 import { loadConfig } from '../../signage-server/apps/server/src/config/index.js';
 
@@ -377,5 +377,65 @@ describe('SEC-T32 (SN0-3): Loopback-Only Binding 127.0.0.1 & No LAN Listener (NF
     const readme = readFileSync(resolve(process.cwd(), 'README.md'), 'utf-8');
     expect(readme).toMatch(/127\.0\.0\.1/);
     expect(readme).toMatch(/dev server.*tidak untuk produksi|tidak untuk produksi/i);
+  });
+});
+
+/**
+ * SN0-4 (SEC-T42 fase nonaktif) — Updater Tetap Mati (NF-08 / ND-17)
+ * Referensi: signage-node/docs/SECURITY.md §3.6 & §5, signage-node/docs/IMPLEMENTATION_PLAN.md SN0-4.
+ */
+describe('SN0-4: Auto-Updater Disabled Until Verified Minisign (NF-08 / ND-17)', () => {
+  function collectSourceFiles(rootDir: string, out: string[] = []): string[] {
+    const ignored = new Set(['node_modules', 'dist', 'target', 'build', '.git', 'test']);
+    for (const entry of readdirSync(rootDir)) {
+      if (ignored.has(entry)) continue;
+      const fullPath = join(rootDir, entry);
+      const st = statSync(fullPath);
+      if (st.isDirectory()) {
+        collectSourceFiles(fullPath, out);
+      } else if (/\.(ts|tsx|js|mjs|cjs|rs|kt|toml|json)$/.test(entry)) {
+        out.push(fullPath);
+      }
+    }
+    return out;
+  }
+
+  it('fails if Tauri updater config/dependency or any automatic update check exists in node sources', () => {
+    // 1. tauri.conf.json MUST NOT declare plugins.updater or mock pubkey / /updates endpoint
+    const tauriConfPath = resolve(process.cwd(), 'apps/desktop/src-tauri/tauri.conf.json');
+    const tauriConf = JSON.parse(readFileSync(tauriConfPath, 'utf-8'));
+    expect(tauriConf.plugins?.updater).toBeUndefined();
+    expect(JSON.stringify(tauriConf)).not.toContain('/updates/');
+    expect(JSON.stringify(tauriConf)).not.toContain('dW5pdC10ZXN0LXJlbGVhc2Utc2lnbmF0dXJlLXBsdWdpbi10YXVyaQ');
+
+    // 2. Cargo.toml MUST NOT depend on tauri-plugin-updater
+    const cargoToml = readFileSync(resolve(process.cwd(), 'apps/desktop/src-tauri/Cargo.toml'), 'utf-8');
+    expect(cargoToml).not.toContain('tauri-plugin-updater');
+
+    // 3. Static scan across apps/ and packages/player-core/src for forbidden updater invocations
+    const scanRoots = [
+      resolve(process.cwd(), 'apps'),
+      resolve(process.cwd(), 'packages/player-core/src')
+    ];
+    const forbiddenPatterns: Array<{ label: string; regex: RegExp }> = [
+      { label: 'tauri-plugin-updater', regex: /tauri[_-]plugin[_-]updater/i },
+      { label: '@tauri-apps/plugin-updater', regex: /@tauri-apps\/plugin-updater/i },
+      { label: '/updates/ endpoint call', regex: /\/updates\//i },
+      { label: 'checkUpdate() call', regex: /\bcheckUpdate\s*\(/ }
+    ];
+
+    const violations: string[] = [];
+    for (const root of scanRoots) {
+      for (const file of collectSourceFiles(root)) {
+        const content = readFileSync(file, 'utf-8');
+        for (const rule of forbiddenPatterns) {
+          if (rule.regex.test(content)) {
+            violations.push(`${file} matched ${rule.label}`);
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
   });
 });
