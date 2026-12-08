@@ -235,7 +235,16 @@ export function registerRouteAccessControl(
       return reply;
     }
 
-    const session = await db.getSession(sessionId);
+    let session: Session | undefined;
+    try {
+      session = await db.getSession(sessionId);
+    } catch {
+      reply.header('Retry-After', '5').status(503).send({
+        error: 'Database temporarily unavailable',
+        code: 'service_unavailable'
+      });
+      return reply;
+    }
     if (!session) {
       clearSessionCookie(reply, config);
       reply.status(401).send({
@@ -245,7 +254,16 @@ export function registerRouteAccessControl(
       return reply;
     }
 
-    const user = await db.getUserById(session.user_id);
+    let user: User | undefined;
+    try {
+      user = await db.getUserById(session.user_id);
+    } catch {
+      reply.header('Retry-After', '5').status(503).send({
+        error: 'Database temporarily unavailable',
+        code: 'service_unavailable'
+      });
+      return reply;
+    }
     if (!user) {
       clearSessionCookie(reply, config);
       reply.status(401).send({

@@ -319,7 +319,7 @@ export class PgRepository implements Repository {
   }
 
   public async isHealthy(): Promise<boolean> {
-    if (this.closed) return false;
+    if (this.closed || !this.initialized) return false;
     try {
       await this.q.query('SELECT 1');
       return true;

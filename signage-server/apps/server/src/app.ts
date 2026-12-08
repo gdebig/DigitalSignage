@@ -11,6 +11,7 @@ import type { Config } from './config/index.js';
 import type { Repository } from './db/repository.js';
 import { JsonRepository } from './db/json-repository.js';
 import { PgRepository } from './db/pg-repository.js';
+import { PgReadinessManager, type PgReadinessOptions } from './db/readiness.js';
 import type { User } from './db/types.js';
 import { AuthService } from './auth/service.js';
 import { CaptchaService } from './auth/captcha.js';
@@ -50,6 +51,7 @@ import { pairingRegisterRequestSchema } from '@signage/protocol';
 
 export interface BuildAppOptions {
   repository?: Repository;
+  pgReadiness?: PgReadinessOptions;
 }
 
 export function buildApp(config: Config, options?: BuildAppOptions): FastifyInstance {
@@ -95,11 +97,18 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     }
   };
 
+  let pgReadinessManager: PgReadinessManager | null = null;
+
   if (db.init) {
-    app.addHook('onReady', async () => {
+    pgReadinessManager = new PgReadinessManager(async () => {
       await db.init!();
       await ensureInitialAdmin();
       await mediaService.syncExistingFiles();
+    }, options?.pgReadiness);
+
+    // S1-4: Server tidak keluar bila PG belum siap; coba ulang dengan backoff eksponensial
+    app.addHook('onReady', async () => {
+      await pgReadinessManager!.start();
     });
   } else {
     // Mode JsonRepository sinkron: pastikan admin awal tersedia segera setelah buildApp()
@@ -183,8 +192,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     nonceCleanupTimer.unref();
   }
 
-  // S0-2 / S0-3 / S0-4: hentikan timer realtime & nonce, lalu tutup repository saat Fastify ditutup
+  // S0-2 / S0-3 / S0-4 / S1-4: hentikan timer realtime, kesiapan PG & nonce, lalu tutup repository saat Fastify ditutup
   app.addHook('onClose', async () => {
+    pgReadinessManager?.stop();
     realtimeService.close();
     clearInterval(nonceCleanupTimer);
     await db.close();
@@ -374,6 +384,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
 
   app.post('/api/v1/auth/login', async (req, reply) => {
+    if (!(await db.isHealthy())) {
+      reply.header('Retry-After', '5').status(503).send({
+        error: 'Database temporarily unavailable',
+        code: 'service_unavailable',
+        server_time: Date.now()
+      });
+      return;
+    }
     const { username, password, totp_code, captcha_id, captcha_answer } = req.body as any;
     if (!username || !password) {
       reply.status(400).send({ error: 'Username dan kata sandi wajib diisi' });
@@ -777,6 +795,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   // 4. Player (Node) Protocol Endpoints
   app.post('/api/v1/player/register', async (req, reply) => {
+    if (!(await db.isHealthy())) {
+      reply.header('Retry-After', '5').header('X-Server-Time', Date.now()).status(503).send({
+        error: 'Database temporarily unavailable',
+        code: 'service_unavailable',
+        server_time: Date.now()
+      });
+      return;
+    }
     const parse = pairingRegisterRequestSchema.safeParse(req.body);
     if (!parse.success) {
       reply.status(400).send({ error: 'Validation failed', details: parse.error.format() });
@@ -787,6 +813,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
 
   app.get('/api/v1/player/pairing/:device_id', async (req, reply) => {
+    if (!(await db.isHealthy())) {
+      reply.header('Retry-After', '5').header('X-Server-Time', Date.now()).status(503).send({
+        error: 'Database temporarily unavailable',
+        code: 'service_unavailable',
+        server_time: Date.now()
+      });
+      return;
+    }
     const { device_id } = req.params as { device_id: string };
     const authHeader = req.headers['authorization'];
     if (!authHeader || !authHeader.startsWith('Poll ')) {

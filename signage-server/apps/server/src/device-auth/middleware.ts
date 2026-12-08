@@ -24,6 +24,17 @@ export function createDeviceAuthMiddleware(db: Repository) {
       reply.status(status).send(body);
     };
 
+    const denyUnavailable = () => {
+      reply
+        .header('Retry-After', '5')
+        .status(503)
+        .send({
+          error: 'Database temporarily unavailable',
+          code: 'service_unavailable',
+          server_time: nowMs
+        });
+    };
+
     const authHeader = req.headers['authorization'];
     const deviceId = req.headers['x-device-id'] as string;
     const tsHeader = req.headers['x-ts'] as string;
@@ -59,8 +70,25 @@ export function createDeviceAuthMiddleware(db: Repository) {
       return;
     }
 
+    // 1b. S1-4: Bila repository belum siap/turun, arahkan node sebagai transient (503 + Retry-After), BUKAN 401!
+    try {
+      if (!(await db.isHealthy())) {
+        denyUnavailable();
+        return;
+      }
+    } catch {
+      denyUnavailable();
+      return;
+    }
+
     // 2. Fetch device
-    const device = await db.getDeviceById(deviceId);
+    let device;
+    try {
+      device = await db.getDeviceById(deviceId);
+    } catch {
+      denyUnavailable();
+      return;
+    }
     if (!device) {
       deny(401, 'device_not_found', 'Device not found');
       return;
@@ -77,7 +105,14 @@ export function createDeviceAuthMiddleware(db: Repository) {
     }
 
     // 3. Anti-replay nonce check
-    if (await db.hasNonce(deviceId, nonce)) {
+    let nonceExists = false;
+    try {
+      nonceExists = await db.hasNonce(deviceId, nonce);
+    } catch {
+      denyUnavailable();
+      return;
+    }
+    if (nonceExists) {
       deny(409, 'nonce_reused', 'Nonce already used within tolerance window');
       return;
     }
@@ -107,7 +142,12 @@ export function createDeviceAuthMiddleware(db: Repository) {
     }
 
     // Store nonce valid for 5 minutes
-    await db.saveNonce(deviceId, nonce, nowMs + CLOCK_SKEW_TOLERANCE_SECONDS * 1000);
+    try {
+      await db.saveNonce(deviceId, nonce, nowMs + CLOCK_SKEW_TOLERANCE_SECONDS * 1000);
+    } catch {
+      denyUnavailable();
+      return;
+    }
 
     // Attach device info to request context
     (req as any).device = device;

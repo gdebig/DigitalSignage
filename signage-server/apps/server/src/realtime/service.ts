@@ -156,11 +156,13 @@ export class RealtimeService {
         return;
       }
 
-      return thenMaybe(this.db.getDeviceById(hello.device_id), (device) => {
-        if (!device || device.revoked_at) {
-          ws.close(1008, 'Device not found or revoked');
-          return;
-        }
+      // S1-4: Bila repository belum siap/turun, tutup soket dengan 1013 (Try Again Later / transient), bukan 1008
+      const finishHello = () =>
+        thenMaybe(this.db.getDeviceById(hello.device_id), (device) => {
+          if (!device || device.revoked_at) {
+            ws.close(1008, 'Device not found or revoked');
+            return;
+          }
 
         return thenMaybe(this.db.hasNonce(device.id, hello.nonce), (reused) => {
           if (reused) {
@@ -293,6 +295,21 @@ export class RealtimeService {
           );
         });
       });
+
+      const guarded = thenMaybe(this.db.isHealthy(), (healthy) => {
+        if (!healthy) {
+          ws.close(1013, 'Database temporarily unavailable');
+          return;
+        }
+        return finishHello();
+      });
+
+      if (guarded && typeof (guarded as Promise<void>).catch === 'function') {
+        return (guarded as Promise<void>).catch(() => {
+          ws.close(1013, 'Database temporarily unavailable');
+        });
+      }
+      return guarded;
     }
 
     const client = this.getClientByWs(ws);
