@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Signage Kiosk
+Comment=Digital Signage Kiosk Fullscreen Launcher
+Exec=/opt/signage/bin/signage-kiosk.sh
+Terminal=false
+X-GNOME-Autostart-enabled=true

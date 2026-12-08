@@ -1,0 +1,28 @@
+[Unit]
+Description=Signage Node - local host (identity, media, player)
+# Sengaja TANPA network-online.target agar layar langsung boot luring dari cache
+After=local-fs.target network.target
+StartLimitIntervalSec=0
+
+[Service]
+# Sebelum N1-1/N1-6 (apps/host + sd_notify) selesai: Type=simple, tanpa WatchdogSec, ExecStart=/usr/bin/pnpm start:prod
+# Setelah N1-1/N1-6: ganti menjadi Type=notify, NotifyAccess=main, WatchdogSec=60, ExecStart=/usr/bin/node apps/host/dist/index.js
+Type=simple
+User=signage
+Group=signage
+WorkingDirectory=/opt/signage/signage-node
+Environment=NODE_ENV=production
+EnvironmentFile=-/etc/signage/node.env
+ExecStart=/usr/bin/pnpm start:prod
+Restart=always
+RestartSec=3
+StateDirectory=signage
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/var/lib/signage
+
+[Install]
+WantedBy=multi-user.target

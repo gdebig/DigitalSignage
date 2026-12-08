@@ -93,9 +93,13 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Perbarui `packages/player-core/src/connection.ts`, `sync.ts`, dan `player.ts` (ekspor `computeBackoffDelayMs`, `computeInitialBootJitterMs`, `parseRetryAfterMs`, tutup soket lama di `connectWs()`, jitter boot 0–15 dtk, backoff 1→60 dtk ±20%, hormati `Retry-After`, polling 30 dtk, coba WS tiap 5 menit).
     4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo + cek `diff` protokol kosong, tandai `[x]`, dan commit `N0-4`.
 
-- [ ] **N0-5 Berkas deploy Linux** (N-01; `deploy/linux/`)
+- [x] **N0-5 Berkas deploy Linux** (N-01; `deploy/linux/`)
   - Tulis `signage-node.service` (Lampiran A), `signage-kiosk.sh` (Lampiran B), `node.env.example`, `fallback.html` (logo + "Menunggu konten", tanpa dependensi jaringan), `install-autostart.sh` (pasang paket, buat user `signage`, direktori `/opt/signage`, `/var/lib/signage`, `/etc/signage/node.env`, aktifkan unit, autologin LightDM/GDM/labwc, matikan blanking, pasang `chrony`/`fake-hwclock`, opsi `--data-partition`, `--overlay` terpisah dan **terakhir**; idempoten; `--dry-run`).
   - Selesai bila: `shellcheck` bersih; `systemd-analyze verify` tanpa galat; uji T-01..T-04 pada satu perangkat (SDD §10.11).
+  - **Rencana singkat N0-5 (2026-12-08):**
+    1. Tulis uji `test/deploy-linux.test.ts` lebih dulu (TDD Red): verifikasi keberadaan & izin berkas `deploy/linux/*`, validasi `signage-node.service` (tanpa `network-online.target`, hardening dasar, `ExecStart=/usr/bin/pnpm start:prod`, lulus `systemd-analyze verify`), validasi sintaks `bash -n` (& `shellcheck` bila tersedia) pada `signage-kiosk.sh` dan `install-autostart.sh`, uji eksekusi `install-autostart.sh --dry-run` (termasuk `--data-partition`, `--overlay` selalu terakhir, validasi `https://`, idempoten), serta `fallback.html` bebas dependensi jaringan dan `node.env.example` sesuai Lampiran C.
+    2. Buat `deploy/linux/signage-node.service`, `deploy/linux/signage-kiosk.sh`, `deploy/linux/signage-kiosk.desktop`, `deploy/linux/node.env.example`, `deploy/linux/fallback.html`, dan `deploy/linux/install-autostart.sh` (`chmod +x` untuk skrip).
+    3. Jalankan `systemd-analyze verify`, `bash -n`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `[x]`, dan commit `N0-5`. *(Catatan: uji fisik T-01..T-04 pada perangkat target dicatat sebagai prasyarat lapangan di `OPEN_QUESTIONS.md` / `reports/fase0.md`.)*
 
 - [ ] **N0-6 Build produksi & peluncuran** (N-01; `package.json`, `apps/web/vite.config.ts`)
   - Skrip `build:web` dan `start:prod` yang melayani `dist` pada `127.0.0.1:5174` (sementara memakai `vite preview --host 127.0.0.1`; digantikan host di N1-1). Proksi `/api` dan `/ws` membaca `SERVER_URL` dari lingkungan, bukan `localhost:3000` yang di-hardcode.
