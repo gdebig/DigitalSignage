@@ -24,6 +24,7 @@ import { MediaService } from './media/service.js';
 import { UpdatesService, ReleaseServiceError } from './updates/service.js';
 import { EnrollmentService } from './provisioning/enrollment.js';
 import { OpsService } from './ops/service.js';
+import { AlertingService, AlertRulesValidationError } from './ops/alerts.js';
 import { createDeviceAuthMiddleware } from './device-auth/middleware.js';
 import {
   registerRouteAccessControl,
@@ -95,6 +96,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   const updatesService = new UpdatesService(config.RELEASE_SIGNING_KEY, config.STORAGE_DIR);
   const enrollmentService = new EnrollmentService(config.STORAGE_DIR);
   const opsService = new OpsService(db);
+  const alertingService = new AlertingService(config.STORAGE_DIR);
 
   const ensureInitialAdmin = async () => {
     const initialAdmin = await db.getUserByUsername(config.ADMIN_INITIAL_USERNAME);
@@ -1692,6 +1694,45 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
         .map((s) => s.id)
     );
     return (await db.listProofOfPlay()).filter((p) => allowedScreenIds.has(p.screen_id));
+  });
+
+  // S2-5: Pelaporan & Aturan Peringatan (offline > X menit, disk_low, watchdog_restart, update_rollback)
+  app.get('/api/v1/alerts', async (req) => {
+    const user = getAuthUser(req)!;
+    const allScreens = await db.listScreens();
+    const visibleScreens =
+      user.role === 'admin' ? allScreens : allScreens.filter((s) => canAccessScreen(user, s));
+    const events = await db.listEvents();
+    return alertingService.evaluateAlerts(visibleScreens, events);
+  });
+
+  app.get('/api/v1/alerts/rules', async () => {
+    return alertingService.getRules();
+  });
+
+  app.put('/api/v1/alerts/rules', async (req, reply) => {
+    const user = await getSessionUser(req);
+    const body = (req.body || {}) as any;
+    try {
+      const updated = alertingService.updateRules(body);
+      if (user) {
+        await db.saveAudit({
+          id: randomUUID(),
+          user_id: user.id,
+          action: 'alerts.rules.update',
+          target_type: 'alert_rules',
+          target_id: 'default',
+          details: updated,
+          ts: Date.now()
+        });
+      }
+      return updated;
+    } catch (err: any) {
+      if (err instanceof AlertRulesValidationError) {
+        return reply.status(400).send({ error: err.message });
+      }
+      return reply.status(400).send({ error: err?.message || 'Aturan peringatan tidak valid' });
+    }
   });
 
   app.setNotFoundHandler((req, reply) => {

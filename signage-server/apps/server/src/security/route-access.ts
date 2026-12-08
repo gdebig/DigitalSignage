@@ -111,7 +111,12 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
   // S2-4: Enrollment Token Provisioning (Admin only)
   'GET /api/v1/provisioning/tokens': 'session:admin',
   'POST /api/v1/provisioning/tokens': 'session:admin',
-  'DELETE /api/v1/provisioning/tokens/:id': 'session:admin'
+  'DELETE /api/v1/provisioning/tokens/:id': 'session:admin',
+
+  // S2-5: Fleet Reporting & Alerting Rules
+  'GET /api/v1/alerts': 'session:user',
+  'GET /api/v1/alerts/rules': 'session:admin',
+  'PUT /api/v1/alerts/rules': 'session:admin'
 };
 
 /**
