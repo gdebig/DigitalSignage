@@ -121,10 +121,33 @@ describe('Cross-Repo Integration: Server <-> Node Protocol', () => {
     await serverApp.ready();
     serverUrl = 'http://localhost:3000';
 
-    // Add a sample media item to server
+    // Add a sample media item to server and assign an explicit playlist (S2-1: fallback_all_media=false default)
     const mediaService = (serverApp as any).mediaService;
     const testVideoBuffer = Buffer.from('TEST-CROSS-REPO-VIDEO-STREAM');
-    mediaService.saveUploadedBuffer('promo-video.mp4', testVideoBuffer, 'video/mp4');
+    const savedMedia = await mediaService.saveUploadedBuffer('promo-video.mp4', testVideoBuffer, 'video/mp4');
+    const db = (serverApp as any).db;
+    await db.savePlaylist({
+      id: 'pl-cross-repo',
+      name: 'Cross-Repo Playlist',
+      items: [
+        {
+          id: 'pi-cross-1',
+          media_id: savedMedia.id,
+          duration: 15,
+          priority: 10,
+          valid_from: '2020-01-01T00:00:00Z',
+          valid_to: '2099-12-31T23:59:59Z'
+        }
+      ],
+      created_at: Date.now(),
+      updated_at: Date.now()
+    });
+    const screen = await db.getScreenById('screen-lobby-01');
+    if (screen) {
+      screen.playlist_id = 'pl-cross-repo';
+      await db.saveScreen(screen);
+      await (serverApp as any).manifestService.invalidateManifest('screen-lobby-01');
+    }
   });
 
   afterAll(async () => {

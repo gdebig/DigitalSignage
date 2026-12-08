@@ -94,7 +94,10 @@ export function isRRuleActive(
 
   for (const part of parts) {
     if (part.type === 'weekday') weekdayShort = part.value.toUpperCase().slice(0, 2);
-    if (part.type === 'hour') hour = parseInt(part.value, 10);
+    if (part.type === 'hour') {
+      const parsedHour = parseInt(part.value, 10);
+      hour = parsedHour === 24 ? 0 : parsedHour;
+    }
     if (part.type === 'minute') minute = parseInt(part.value, 10);
   }
 

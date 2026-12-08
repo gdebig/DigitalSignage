@@ -15,21 +15,38 @@ export interface ActivePlaylistResult {
 }
 
 /**
- * Check if a single item's schedule is active at the given timestamp
+ * Check if a single item's validity window (`valid_from`/`valid_to`) and schedule are active at the given timestamp
  */
 export function isItemActive(
   item: ManifestItem,
   timestamp: number,
   timezone: string = 'UTC'
 ): boolean {
+  // N2-1: Periksa valid_from / valid_to terlebih dahulu (fail-closed bila format tanggal tidak valid)
+  if (item.valid_from !== undefined && item.valid_from !== '') {
+    const validFromMs = Date.parse(item.valid_from);
+    if (!Number.isFinite(validFromMs) || timestamp < validFromMs) {
+      return false;
+    }
+  }
+  if (item.valid_to !== undefined && item.valid_to !== '') {
+    const validToMs = Date.parse(item.valid_to);
+    if (!Number.isFinite(validToMs) || timestamp > validToMs) {
+      return false;
+    }
+  }
+
   if (!item.schedule) {
-    return true; // No schedule means always active
+    return true; // No schedule means always active within validity window
   }
 
   const { start, end, rrule } = item.schedule;
 
-  const startMs = start ? new Date(start).getTime() : 0;
-  const endMs = end ? new Date(end).getTime() : Number.POSITIVE_INFINITY;
+  const startMs = start ? Date.parse(start) : 0;
+  const endMs = end ? Date.parse(end) : Number.POSITIVE_INFINITY;
+  if ((start && !Number.isFinite(startMs)) || (end && !Number.isFinite(endMs))) {
+    return false;
+  }
 
   if (timestamp < startMs || timestamp > endMs) {
     return false;

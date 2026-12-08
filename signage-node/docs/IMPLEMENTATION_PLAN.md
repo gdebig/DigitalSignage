@@ -232,7 +232,11 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
 **Gerbang Fase 1:** K-1..K-10 lulus pada profil A dan B; `reports/fase1-A.md`, `reports/fase1-B.md` terisi.
 
 ## Fase 2 — Fitur piSignage (setelah Fase 1 stabil)
-- [ ] **N2-1 Jadwal & masa berlaku** (AN-26): konsumsi `schedule`/`valid_from/valid_to` dari manifest via `packages/engine`; tergantung S2-1.
+- [x] **N2-1 Jadwal & masa berlaku** (AN-26): konsumsi `schedule`/`valid_from/valid_to` dari manifest via `packages/engine`; tergantung S2-1.
+  - **Rencana singkat N2-1 (2026-12-08):**
+    1. Tulis uji `packages/engine/test/schedule-validity.test.ts` lebih dulu (TDD Red): (a) verifikasi `isItemActive()` & `resolveManifestItems()` menegakkan `valid_from`/`valid_to` (sebelum `valid_from` tidak aktif, di dalam rentang aktif, sesudah `valid_to` tidak aktif, timestamp korup fail-closed `false`), baik berdiri sendiri maupun kombinasi AND bersama `schedule{rrule,start,end}` dalam timezone layar (`Asia/Jakarta`); (b) verifikasi normalisasi jam tengah malam (`00:xx`) di `isRRuleActive()`; (c) uji integrasi `Scheduler` (`packages/player-core`) mengonsumsi manifest bertanda tangan dari `S2-1` (`ManifestService`) sehingga otomatis beralih dari item promo terjadwal ke item reguler atau `null` (fallback) saat melewati `valid_to` / jendela `rrule`.
+    2. Perbarui `packages/engine/src/resolver.ts` (`isItemActive` memeriksa `valid_from`/`valid_to` fail-closed sebelum dan bersama `schedule`) dan `packages/engine/src/rrule.ts` (normalisasi jam `24` → `0`).
+    3. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N2-1`.
 - [ ] **N2-2 Update & rollback Linux** (AN-09): pemasangan atomik `releases/<ver>` + symlink `current`; rollback setelah 3 kegagalan start; event `update_rollback`; tergantung S2-2.
 - [ ] **N2-3 Daya layar CEC** (AN-24): adaptor `DisplayPower` (`cec-ctl` / `cec-client`), `cmd.power` bertanda tangan, jadwal dari manifest (`policy.power`), "display hilang ≠ crash" (tunggu ≤ 60 dtk, maks 1 reboot); tergantung S2-3.
 
