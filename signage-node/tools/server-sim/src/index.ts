@@ -123,6 +123,8 @@ export function createServerSim(options: SimOptions = {}) {
   let currentManifestVersion = 'sim-manifest-v1';
   let deviceToken = 'sim_dev_token_valid';
   let registeredDeviceId = '';
+  let tamperManifest = false;
+  const activeSockets = new Map<string, any>();
 
   // Asset mock cache
   const mockAssetBuffer = Buffer.from('TEST-SIGNAGE-ASSET-CONTENT-DATA');
@@ -369,6 +371,10 @@ export function createServerSim(options: SimOptions = {}) {
 
     const signingKey = mode === 'bad_signature' ? badKeys.privateKey : validKeys.privateKey;
     const signed = signManifestObject(signingKey, unsignedManifest, kid);
+    if (tamperManifest) {
+      // N0-9 / T-25: modifikasi 1 karakter payload sesudah penandatanganan agar tanda tangan tidak cocok
+      signed.screen = { ...signed.screen, name: `${signed.screen.name}!` };
+    }
 
     reply.header('ETag', etag);
     return signed;
@@ -404,6 +410,13 @@ export function createServerSim(options: SimOptions = {}) {
         return;
       }
 
+      let boundDeviceId: string | null = null;
+      socket.on('close', () => {
+        if (boundDeviceId && activeSockets.get(boundDeviceId) === socket) {
+          activeSockets.delete(boundDeviceId);
+        }
+      });
+
       socket.on('message', (data: any) => {
         try {
           const msg = JSON.parse(data.toString());
@@ -425,6 +438,17 @@ export function createServerSim(options: SimOptions = {}) {
               socket.close(1008, 'device_not_found');
               return;
             }
+            const devId = typeof msg.p?.device_id === 'string' && msg.p.device_id ? msg.p.device_id : 'sim-default';
+            const existing = activeSockets.get(devId);
+            if (existing && existing !== socket) {
+              try {
+                existing.close(4000, 'replaced');
+              } catch {
+                // abaikan
+              }
+            }
+            boundDeviceId = devId;
+            activeSockets.set(devId, socket);
             socket.send(
               JSON.stringify({
                 v: 1,
@@ -471,6 +495,25 @@ export function createServerSim(options: SimOptions = {}) {
     getFault: () => activeFault,
     setManifestVersion: (v: string) => {
       currentManifestVersion = v;
+    },
+    setTamperManifest: (enabled: boolean) => {
+      tamperManifest = enabled;
+    },
+    getActiveSocket: (deviceId: string) => activeSockets.get(deviceId),
+    broadcastManifestChanged: (newVersion: string) => {
+      currentManifestVersion = newVersion;
+      const msg = JSON.stringify({
+        v: 1,
+        t: 'manifest.changed',
+        id: `mc-${Date.now()}`,
+        ts: getServerTime(),
+        p: { version: newVersion }
+      });
+      for (const ws of activeSockets.values()) {
+        if (ws.readyState === 1) {
+          ws.send(msg);
+        }
+      }
     },
     sendTestCommand: (wsClient: any, cmd: string, params: Record<string, any> = {}) => {
       const signingKey = mode === 'bad_signature' ? badKeys.privateKey : validKeys.privateKey;

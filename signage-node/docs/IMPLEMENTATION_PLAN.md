@@ -125,9 +125,13 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     2. Tambahkan `apps/web/public/fallback.html` dan rewrite `/fallback` → `/fallback.html` di `apps/web/vite.config.ts`; tambahkan penghitung `error_count` nyata di `TelemetryManager`; tambahkan pelacakan & lompatan item rusak (`reportItemFailure`) di `Scheduler`; tambahkan `renderFallback()`, callback `onRenderError`, dan `attachMediaFailureGuard()` (batas ≤ 2 dtk) di `Renderer`; hubungkan `PlayerCore.reportRenderError()` dan `apps/web/src/main.ts` (dengan penjaga `renderSeq` anti-race & pembersihan listener).
     3. Jalankan `pnpm build:web`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `[x]`, dan commit `N0-8`.
 
-- [ ] **N0-9 Uji injeksi galat** (`tools/fault/`, skrip `pnpm test:fault`)
+- [x] **N0-9 Uji injeksi galat** (`tools/fault/`, skrip `pnpm test:fault`)
   - Skenario: T-18 (jam +1 jam), T-20 (server DB kosong), T-21 (`kill -9` berulang), T-22 (reconnect cepat), T-25 (manifest dimodifikasi; menunggu N1-5). Dijalankan terhadap `server-sim` dan, bila tersedia, server nyata.
   - Selesai bila: `pnpm test:fault` hijau; laporan di `reports/fase0.md` memakai templat `TESTING.md`.
+  - **Rencana singkat N0-9 (2026-12-08):**
+    1. Daftarkan skrip `"test:fault": "vitest run tools/fault/fault.test.ts"` di `signage-node/package.json` dan tulis suite `tools/fault/fault.test.ts` lebih dulu (TDD Red): mencakup **T-18** (jam node `+1 jam` terhadap `server-sim --fault clock_skew` dan `signage-server` nyata), **T-20** (server DB kosong / `device_not_found` mempertahankan cache + identitas utuh & mendukung pair ulang manual), **T-21** (`kill -9` berulang 3× berturut-turut terhadap proses browser di bawah `deploy/linux/signage-kiosk.sh` dengan relaunch `≤ 10 dtk`), **T-22** (reconnect WS cepat `< 25 dtk` saat server & `server-sim` masih mencatat soket lama → `4000 replaced` dan pengiriman `manifest.changed`/perintah ke soket baru), **T-23** (50 klien menyala bersamaan tersebar lewat boot jitter `0–15 dtk`), dan **T-25** (manifest dimodifikasi 1 bit / tanda tangan salah ditolak, mencatat `manifest_reject`, manifest lama tetap tayang).
+    2. Lengkapi `tools/server-sim/src/index.ts` agar mendukung pelacakan soket aktif per perangkat (`4000 replaced`, `broadcastManifestChanged`, `getActiveSocket`) untuk T-22 dan mode modifikasi 1-bit payload manifest (`setTamperManifest`) untuk T-25.
+    3. Jalankan `pnpm test:fault` hingga hijau, catat metrik & hasil aktual ke `signage-node/reports/fase0.md` memakai templat `TESTING.md`, jalankan verifikasi penuh (`build:web`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault`), tandai `[x]`, dan commit `N0-9`.
 
 **Gerbang Fase 0:** kriteria K-1..K-4 lulus pada 1 node percontohan (profil A atau B).
 

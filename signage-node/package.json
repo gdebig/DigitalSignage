@@ -22,7 +22,8 @@
     "typecheck": "pnpm --filter @signage/protocol --filter @signage/engine --filter @signage/player-core --filter @signage/web --filter @signage/server-sim exec tsc --noEmit",
     "test": "vitest run",
     "test:contract": "vitest run packages/protocol/test/contract.test.ts",
-    "test:security": "vitest run test/security.test.ts"
+    "test:security": "vitest run test/security.test.ts",
+    "test:fault": "vitest run tools/fault/fault.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.13.4",
