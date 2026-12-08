@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Repository } from '../db/repository.js';
 import type { KeyService } from '../keys/service.js';
 import type {
@@ -7,12 +7,32 @@ import type {
   PairingStatusResponse
 } from '@signage/protocol';
 import {
+  PAIRING_CODE_ALPHABET,
   PAIRING_CODE_LENGTH,
   PAIRING_CODE_EXPIRY_MINUTES,
   PAIRING_LONG_POLL_TIMEOUT_SECONDS
 } from '@signage/protocol';
 import type { Device, Pairing } from '../db/types.js';
 import { hashDeviceToken } from '../security/secrets.js';
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * S1-5: Menghasilkan kode pairing 8 karakter dari alfabet tanpa karakter ambigu (`0/O/1/I/L`)
+ * menggunakan `crypto.randomInt` yang seragam secara kriptografis.
+ */
+export function generatePairingCode(): string {
+  let code = '';
+  for (let i = 0; i < PAIRING_CODE_LENGTH; i++) {
+    code += PAIRING_CODE_ALPHABET[randomInt(0, PAIRING_CODE_ALPHABET.length)];
+  }
+  return code;
+}
 
 export class PairingService {
   // Handoff sementara di memori (tidak pernah ditulis ke db.json — SV-15 / SC-15 / SEC-T11)
@@ -35,11 +55,8 @@ export class PairingService {
 
   async register(req: PairingRegisterRequest): Promise<PairingRegisterResponse> {
     const deviceId = randomUUID();
-    // 6-character alphanumeric uppercase code
-    const code = randomBytes(4)
-      .toString('hex')
-      .slice(0, PAIRING_CODE_LENGTH)
-      .toUpperCase();
+    // S1-5: 8-character unambiguous uppercase code using crypto.randomInt
+    const code = generatePairingCode();
     const qrToken = randomBytes(24).toString('hex');
     const pollToken = randomBytes(24).toString('hex');
     const expiresIn = PAIRING_CODE_EXPIRY_MINUTES * 60;
@@ -80,7 +97,7 @@ export class PairingService {
 
   async pollPairing(deviceId: string, pollToken: string): Promise<PairingStatusResponse> {
     const pairing = await this.db.getPairingByDeviceId(deviceId);
-    if (!pairing || pairing.poll_token !== pollToken) {
+    if (!pairing || !constantTimeStringEqual(pairing.poll_token, pollToken)) {
       return { status: 'expired' };
     }
 
@@ -134,7 +151,10 @@ export class PairingService {
       }
 
       if (!pairing) {
-        return { success: false, error: 'Kode pairing atau QR token tidak ditemukan. Pastikan 6 karakter sesuai.' };
+        return {
+          success: false,
+          error: `Kode pairing atau QR token tidak ditemukan. Pastikan ${PAIRING_CODE_LENGTH} karakter sesuai.`
+        };
       }
 
       if (pairing.expires_at < Date.now() && !pairing.used) {

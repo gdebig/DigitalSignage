@@ -173,7 +173,7 @@ describe('Signage Server End-to-End Suite', () => {
       expect(res.statusCode).toBe(201);
       const json = res.json();
       expect(json.device_id).toBeDefined();
-      expect(json.pairing_code).toHaveLength(6);
+      expect(json.pairing_code).toHaveLength(8);
       expect(json.poll_token).toBeDefined();
 
       registeredDeviceId = json.device_id;

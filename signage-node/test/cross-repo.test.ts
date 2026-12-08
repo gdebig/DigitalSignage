@@ -152,7 +152,7 @@ describe('Cross-Repo Integration: Server <-> Node Protocol', () => {
     expect(regRes.status).toBe(201);
     const regData = await regRes.json();
     expect(regData.device_id).toBeDefined();
-    expect(regData.pairing_code).toHaveLength(6);
+    expect(regData.pairing_code).toHaveLength(8);
 
     // 2. Admin logs in and pairs screen using pairing code (SK0-1 + SK0-4: __Host-session + X-CSRF-Token)
     const adminLoginRes = await serverApp.inject({

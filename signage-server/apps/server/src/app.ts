@@ -46,6 +46,7 @@ import {
   setSessionCookie
 } from './security/csrf.js';
 import { validateProductionSecrets } from './security/secrets.js';
+import { PairingRateLimiter } from './security/rate-limit.js';
 import { registerSecurityHeaders } from './security/headers.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
@@ -75,6 +76,8 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   const authService = new AuthService(db);
   const captchaService = new CaptchaService();
   const loginThrottle = new LoginThrottle();
+  const registerRateLimiter = new PairingRateLimiter();
+  const pairRateLimiter = new PairingRateLimiter();
   const keyService = new KeyService(isTestEnv ? undefined : config.STORAGE_DIR);
   const pairingService = new PairingService(db, keyService);
   const manifestService = new ManifestService(db, keyService);
@@ -795,6 +798,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   // 4. Player (Node) Protocol Endpoints
   app.post('/api/v1/player/register', async (req, reply) => {
+    const rl = registerRateLimiter.consume(req.ip || 'unknown');
+    if (!rl.allowed) {
+      reply.header('Retry-After', String(rl.retryAfterSeconds)).status(429).send({
+        error: 'Terlalu banyak percobaan registrasi perangkat. Silakan coba lagi nanti.',
+        code: 'rate_limited'
+      });
+      return;
+    }
     if (!(await db.isHealthy())) {
       reply.header('Retry-After', '5').header('X-Server-Time', Date.now()).status(503).send({
         error: 'Database temporarily unavailable',
@@ -1234,6 +1245,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
 
   app.post('/api/v1/screens/:id/pair', async (req, reply) => {
+    const rl = pairRateLimiter.consume(req.ip || 'unknown');
+    if (!rl.allowed) {
+      reply.header('Retry-After', String(rl.retryAfterSeconds)).status(429).send({
+        error: 'Terlalu banyak percobaan pairing. Silakan coba lagi nanti.',
+        code: 'rate_limited'
+      });
+      return;
+    }
     const { id } = req.params as { id: string };
     const { code } = req.body as { code: string };
     if (!code) {
