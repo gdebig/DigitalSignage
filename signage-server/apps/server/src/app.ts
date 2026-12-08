@@ -945,6 +945,13 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
         status: 'healthy'
       };
     });
+
+    // S1-7: SSE fallback stream (Server -> Node) ketika WebSocket gagal 3x beruntun
+    playerRoutes.get('/events', async (req, reply) => {
+      const device = (req as any).device;
+      reply.hijack();
+      await realtimeService.handleSseConnection(device.id, req.raw, reply.raw);
+    });
   });
 
   // 5. WebSocket Endpoint

@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
 import { thenMaybe, type MaybePromise, type Repository } from '../db/repository.js';
 import type { KeyService } from '../keys/service.js';
@@ -29,15 +30,27 @@ export interface ConnectedClient {
   helloTimer?: NodeJS.Timeout;
 }
 
+export interface SseClient {
+  deviceId: string;
+  screenId?: string;
+  req: IncomingMessage;
+  res: ServerResponse;
+  keepaliveTimer?: NodeJS.Timeout;
+  closed: boolean;
+}
+
 export interface RealtimeServiceOptions {
   pingIntervalMs?: number;
+  sseKeepaliveMs?: number;
 }
 
 export class RealtimeService {
   private clients = new Map<string, ConnectedClient>(); // key: deviceId
+  private sseClients = new Map<string, SseClient>(); // key: deviceId
   private offlineCheckInterval?: NodeJS.Timeout;
   private readonly pingIntervalMs: number;
   private readonly pongTimeoutMs: number;
+  private readonly sseKeepaliveMs: number;
 
   constructor(
     private db: Repository,
@@ -47,6 +60,7 @@ export class RealtimeService {
   ) {
     this.pingIntervalMs = options.pingIntervalMs ?? WS_PING_INTERVAL_SECONDS * 1000;
     this.pongTimeoutMs = 2 * this.pingIntervalMs;
+    this.sseKeepaliveMs = options.sseKeepaliveMs ?? 25_000;
     this.startOfflineChecker();
   }
 
@@ -402,21 +416,172 @@ export class RealtimeService {
     return undefined;
   }
 
+  handleSseConnection(deviceId: string, req: IncomingMessage, res: ServerResponse): MaybePromise<void> {
+    const existing = this.sseClients.get(deviceId);
+    if (existing) {
+      this.closeSseClient(existing);
+    }
+
+    const now = Date.now();
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Server-Time': String(now)
+    });
+    if (typeof (res as any).flushHeaders === 'function') {
+      (res as any).flushHeaders();
+    }
+
+    const client: SseClient = {
+      deviceId,
+      req,
+      res,
+      closed: false
+    };
+    this.sseClients.set(deviceId, client);
+
+    const onDisconnect = () => {
+      this.closeSseClient(client);
+    };
+    req.once('close', onDisconnect);
+    res.once('close', onDisconnect);
+    res.once('error', onDisconnect);
+
+    client.keepaliveTimer = setInterval(() => {
+      if (client.closed || res.writableEnded || res.destroyed) {
+        this.closeSseClient(client);
+        return;
+      }
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        this.closeSseClient(client);
+      }
+    }, this.sseKeepaliveMs);
+    if (typeof client.keepaliveTimer.unref === 'function') {
+      client.keepaliveTimer.unref();
+    }
+
+    return thenMaybe(this.db.getScreenByDeviceId(deviceId), (screen) => {
+      if (client.closed) return;
+      client.screenId = screen?.id;
+
+      const saveScreenOp = screen
+        ? (() => {
+            screen.status = 'playing';
+            screen.last_heartbeat_at = Date.now();
+            return this.db.saveScreen(screen);
+          })()
+        : undefined;
+
+      return thenMaybe(saveScreenOp, () => {
+        if (client.closed) return;
+        const manifestOp = screen ? this.manifestService.buildManifestForScreen(screen) : null;
+        return thenMaybe(manifestOp, (manifest) => {
+          if (client.closed) return;
+          const policyHeartbeatS = screen?.policy?.heartbeat_s;
+          const heartbeatS =
+            typeof policyHeartbeatS === 'number' &&
+            Number.isFinite(policyHeartbeatS) &&
+            policyHeartbeatS > 0
+              ? policyHeartbeatS
+              : HEARTBEAT_INTERVAL_SECONDS;
+
+          const welcomeEnvelope: WsEnvelope = {
+            v: 1,
+            t: 'welcome',
+            id: `w-sse-${Date.now()}`,
+            ts: Date.now(),
+            p: {
+              server_time: Date.now(),
+              heartbeat_s: heartbeatS,
+              manifest_version: manifest ? manifest.version : ''
+            }
+          };
+          this.writeSseEnvelope(client, welcomeEnvelope);
+          return this.deliverPendingCommandsToSse(client);
+        });
+      });
+    });
+  }
+
+  private writeSseEnvelope(client: SseClient, envelope: WsEnvelope): boolean {
+    if (client.closed || client.res.writableEnded || client.res.destroyed) {
+      return false;
+    }
+    try {
+      const eventName = String(envelope.t || 'message').replace(/[\r\n]/g, '');
+      const eventId = String(envelope.id || `sse-${Date.now()}`).replace(/[\r\n]/g, '');
+      client.res.write(`event: ${eventName}\nid: ${eventId}\ndata: ${JSON.stringify(envelope)}\n\n`);
+      return true;
+    } catch {
+      this.closeSseClient(client);
+      return false;
+    }
+  }
+
+  private closeSseClient(client: SseClient) {
+    if (client.closed) return;
+    client.closed = true;
+    if (client.keepaliveTimer) {
+      clearInterval(client.keepaliveTimer);
+      client.keepaliveTimer = undefined;
+    }
+    if (this.sseClients.get(client.deviceId) === client) {
+      this.sseClients.delete(client.deviceId);
+    }
+    try {
+      if (!client.res.writableEnded && !client.res.destroyed) {
+        client.res.end();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private deliverPendingCommandsToSse(client: SseClient): MaybePromise<void> {
+    if (client.closed || this.sseClients.get(client.deviceId) !== client) return;
+
+    return thenMaybe(this.db.getPendingCommandsForDevice(client.deviceId), (pending) => {
+      const deliverNext = (idx: number): MaybePromise<void> => {
+        if (idx >= pending.length) return;
+        const item = pending[idx];
+        const active = this.sseClients.get(client.deviceId);
+        if (!active || active !== client || active.closed) {
+          return;
+        }
+        const ok = this.writeSseEnvelope(active, item.payload);
+        if (!ok) return;
+        return thenMaybe(this.db.markCommandDelivered(item.id), () => deliverNext(idx + 1));
+      };
+      return deliverNext(0);
+    });
+  }
+
   notifyManifestChanged(screenId: string, version: string): MaybePromise<void> {
     return thenMaybe(this.db.getScreenById(screenId), (screen) => {
       if (!screen || !screen.device_id) return;
 
+      const envelope: WsEnvelope = {
+        v: 1,
+        t: 'manifest.changed',
+        id: `mc-${Date.now()}`,
+        ts: Date.now(),
+        p: { version }
+      };
+
       const client = this.clients.get(screen.device_id);
       if (client && client.ws.readyState === client.ws.OPEN) {
-        client.ws.send(
-          JSON.stringify({
-            v: 1,
-            t: 'manifest.changed',
-            id: `mc-${Date.now()}`,
-            ts: Date.now(),
-            p: { version }
-          })
-        );
+        client.ws.send(JSON.stringify(envelope));
+        return;
+      }
+
+      const sseClient = this.sseClients.get(screen.device_id);
+      if (sseClient && !sseClient.closed) {
+        this.writeSseEnvelope(sseClient, envelope);
       }
     });
   }
@@ -447,7 +612,14 @@ export class RealtimeService {
           client.ws.send(JSON.stringify(envelope));
           return true;
         } catch {
-          // Fall through to queue pending command
+          // Fall through to SSE / pending command queue
+        }
+      }
+
+      const sseClient = this.sseClients.get(screen.device_id);
+      if (sseClient && !sseClient.closed) {
+        if (this.writeSseEnvelope(sseClient, envelope)) {
+          return true;
         }
       }
 
@@ -498,5 +670,9 @@ export class RealtimeService {
       if (client.helloTimer) clearTimeout(client.helloTimer);
     }
     this.clients.clear();
+    for (const sseClient of Array.from(this.sseClients.values())) {
+      this.closeSseClient(sseClient);
+    }
+    this.sseClients.clear();
   }
 }

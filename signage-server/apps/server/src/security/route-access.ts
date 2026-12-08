@@ -64,6 +64,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
   'POST /api/v1/player/uploads': 'device',
   'GET /api/v1/player/check': 'device',
   'GET /ws/player': 'device',
+  'GET /events': 'device',
 
   // Screens Management (SV-02 + per-group enforcement in handlers)
   'GET /api/v1/screens': 'session:user',
