@@ -14,13 +14,13 @@ export class OpsService {
    * `/healthz` publik mengembalikan `{ status, timestamp, database }` tanpa membocorkan versi/jumlah layar/uptime,
    * serta mengembalikan status HTTP `503` (`status: 'fail'`, `database: 'down'`) bila repository tidak sehat.
    */
-  getHealth(): HealthCheckResult {
+  async getHealth(): Promise<HealthCheckResult> {
     const timestamp = Date.now();
     let dbHealthy = false;
     try {
-      dbHealthy = typeof this.db.isHealthy === 'function' ? this.db.isHealthy() : true;
+      dbHealthy = typeof this.db.isHealthy === 'function' ? await this.db.isHealthy() : true;
       if (dbHealthy) {
-        this.db.listScreens();
+        await this.db.listScreens();
       }
     } catch {
       dbHealthy = false;
@@ -47,8 +47,8 @@ export class OpsService {
     };
   }
 
-  getMetrics() {
-    const screens = this.db.listScreens();
+  async getMetrics() {
+    const screens = await this.db.listScreens();
     const onlineScreens = screens.filter((s) => s.status === 'playing' || s.status === 'locked').length;
     const offlineScreens = screens.filter((s) => s.status === 'offline').length;
     const mem = process.memoryUsage();
@@ -58,8 +58,8 @@ export class OpsService {
       screens_total: screens.length,
       screens_online: onlineScreens,
       screens_offline: offlineScreens,
-      media_total: this.db.listMedia().length,
-      events_total: this.db.listEvents().length,
+      media_total: (await this.db.listMedia()).length,
+      events_total: (await this.db.listEvents()).length,
       memory: {
         rss_bytes: mem.rss,
         heap_used_bytes: mem.heapUsed,

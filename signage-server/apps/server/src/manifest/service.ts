@@ -1,7 +1,7 @@
 import { hashSha256Hex, type Manifest, type ManifestItem, type ManifestAsset } from '@signage/protocol';
-import type { Repository } from '../db/repository.js';
+import { thenMaybe, type MaybePromise, type Repository } from '../db/repository.js';
 import type { KeyService } from '../keys/service.js';
-import type { Screen } from '../db/types.js';
+import type { MediaItem, Playlist, Screen } from '../db/types.js';
 
 export class ManifestService {
   private manifestCache = new Map<string, { manifest: Manifest; etag: string }>();
@@ -11,70 +11,13 @@ export class ManifestService {
     private keyService: KeyService
   ) {}
 
-  buildManifestForScreen(screen: Screen): Manifest {
-    const rootItemId = screen.root_item_id || 'root-playlist';
-
-    const items: Record<string, ManifestItem> = {};
-    const assets: Record<string, ManifestAsset> = {};
-    const childrenIds: string[] = [];
-
-    // 1. Resolve assigned playlist: Screen override > Group playlist > Fallback (all media)
-    let assignedPlaylist = screen.playlist_id ? this.db.getPlaylistById(screen.playlist_id) : undefined;
-    if (!assignedPlaylist && screen.group_id) {
-      const group = this.db.getGroupById(screen.group_id);
-      if (group?.playlist_id) {
-        assignedPlaylist = this.db.getPlaylistById(group.playlist_id);
-      }
-    }
-
-    if (assignedPlaylist && assignedPlaylist.items.length > 0) {
-      for (let i = 0; i < assignedPlaylist.items.length; i++) {
-        const itemConfig = assignedPlaylist.items[i];
-        const m = this.db.getMediaById(itemConfig.media_id);
-        if (m) {
-          const itemId = `item-${m.id}-${i}`;
-          childrenIds.push(itemId);
-          items[itemId] = {
-            id: itemId,
-            type: m.type === 'video' ? 'video' : 'image',
-            priority: itemConfig.priority || 0,
-            duration: itemConfig.duration || (m.type === 'video' ? 30 : 10),
-            asset_id: m.sha256
-          };
-          const assetObj: ManifestAsset = {
-            url: `/api/v1/player/assets/${m.id}`,
-            size: m.size,
-            sha256: m.sha256,
-            mime: m.mime
-          };
-          assets[m.sha256] = assetObj;
-          assets[m.id] = assetObj;
-        }
-      }
-    } else {
-      // Fallback: include all uploaded media items
-      const allMedia = this.db.listMedia();
-      for (const m of allMedia) {
-        const itemId = `item-${m.id}`;
-        childrenIds.push(itemId);
-        items[itemId] = {
-          id: itemId,
-          type: m.type === 'video' ? 'video' : 'image',
-          priority: 0,
-          duration: m.type === 'video' ? 30 : 10,
-          asset_id: m.sha256
-        };
-        const assetObj: ManifestAsset = {
-          url: `/api/v1/player/assets/${m.id}`,
-          size: m.size,
-          sha256: m.sha256,
-          mime: m.mime
-        };
-        assets[m.sha256] = assetObj;
-        assets[m.id] = assetObj;
-      }
-    }
-
+  private finalizeManifest(
+    screen: Screen,
+    rootItemId: string,
+    items: Record<string, ManifestItem>,
+    assets: Record<string, ManifestAsset>,
+    childrenIds: string[]
+  ): Manifest {
     items[rootItemId] = {
       id: rootItemId,
       type: 'playlist',
@@ -113,7 +56,6 @@ export class ManifestService {
       keys: [this.keyService.getKeyInfo()]
     };
 
-    // Calculate version hash from contents
     const contentHash = hashSha256Hex(JSON.stringify(unsignedManifest));
     unsignedManifest.version = contentHash.slice(0, 16);
 
@@ -124,23 +66,99 @@ export class ManifestService {
     return signedManifest;
   }
 
-  getManifestForScreen(screenId: string): { manifest: Manifest; etag: string } {
+  private resolveAssignedPlaylist(screen: Screen): MaybePromise<Playlist | undefined> {
+    const direct = screen.playlist_id ? this.db.getPlaylistById(screen.playlist_id) : undefined;
+    return thenMaybe(direct, (assigned) => {
+      if (assigned || !screen.group_id) return assigned;
+      return thenMaybe(this.db.getGroupById(screen.group_id), (group) =>
+        group?.playlist_id ? this.db.getPlaylistById(group.playlist_id) : undefined
+      );
+    });
+  }
+
+  buildManifestForScreen(screen: Screen): MaybePromise<Manifest> {
+    const rootItemId = screen.root_item_id || 'root-playlist';
+
+    return thenMaybe(this.resolveAssignedPlaylist(screen), (assignedPlaylist) => {
+      const items: Record<string, ManifestItem> = {};
+      const assets: Record<string, ManifestAsset> = {};
+      const childrenIds: string[] = [];
+
+      if (assignedPlaylist && assignedPlaylist.items.length > 0) {
+        const resolveNext = (idx: number): MaybePromise<Manifest> => {
+          if (idx >= assignedPlaylist.items.length) {
+            return this.finalizeManifest(screen, rootItemId, items, assets, childrenIds);
+          }
+          const itemConfig = assignedPlaylist.items[idx];
+          return thenMaybe(this.db.getMediaById(itemConfig.media_id), (m: MediaItem | undefined) => {
+            if (m) {
+              const itemId = `item-${m.id}-${idx}`;
+              childrenIds.push(itemId);
+              items[itemId] = {
+                id: itemId,
+                type: m.type === 'video' ? 'video' : 'image',
+                priority: itemConfig.priority || 0,
+                duration: itemConfig.duration || (m.type === 'video' ? 30 : 10),
+                asset_id: m.sha256
+              };
+              const assetObj: ManifestAsset = {
+                url: `/api/v1/player/assets/${m.id}`,
+                size: m.size,
+                sha256: m.sha256,
+                mime: m.mime
+              };
+              assets[m.sha256] = assetObj;
+              assets[m.id] = assetObj;
+            }
+            return resolveNext(idx + 1);
+          });
+        };
+        return resolveNext(0);
+      }
+
+      return thenMaybe(this.db.listMedia(), (allMedia) => {
+        for (const m of allMedia) {
+          const itemId = `item-${m.id}`;
+          childrenIds.push(itemId);
+          items[itemId] = {
+            id: itemId,
+            type: m.type === 'video' ? 'video' : 'image',
+            priority: 0,
+            duration: m.type === 'video' ? 30 : 10,
+            asset_id: m.sha256
+          };
+          const assetObj: ManifestAsset = {
+            url: `/api/v1/player/assets/${m.id}`,
+            size: m.size,
+            sha256: m.sha256,
+            mime: m.mime
+          };
+          assets[m.sha256] = assetObj;
+          assets[m.id] = assetObj;
+        }
+        return this.finalizeManifest(screen, rootItemId, items, assets, childrenIds);
+      });
+    });
+  }
+
+  async getManifestForScreen(screenId: string): Promise<{ manifest: Manifest; etag: string }> {
     const cached = this.manifestCache.get(screenId);
     if (cached) return cached;
 
-    const screen = this.db.getScreenById(screenId);
+    const screen = await this.db.getScreenById(screenId);
     if (!screen) {
       throw new Error(`Screen ${screenId} not found`);
     }
 
-    return { manifest: this.buildManifestForScreen(screen), etag: this.manifestCache.get(screenId)!.etag };
+    const manifest = await this.buildManifestForScreen(screen);
+    return { manifest, etag: this.manifestCache.get(screenId)!.etag };
   }
 
-  invalidateManifest(screenId: string): Manifest {
-    const screen = this.db.getScreenById(screenId);
+  async invalidateManifest(screenId: string): Promise<Manifest> {
+    const screen = await this.db.getScreenById(screenId);
     if (!screen) {
       throw new Error(`Screen ${screenId} not found`);
     }
-    return this.buildManifestForScreen(screen);
+    return await this.buildManifestForScreen(screen);
   }
 }

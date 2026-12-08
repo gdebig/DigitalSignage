@@ -235,7 +235,7 @@ export function registerRouteAccessControl(
       return reply;
     }
 
-    const session = db.getSession(sessionId);
+    const session = await db.getSession(sessionId);
     if (!session) {
       clearSessionCookie(reply, config);
       reply.status(401).send({
@@ -245,7 +245,7 @@ export function registerRouteAccessControl(
       return reply;
     }
 
-    const user = db.getUserById(session.user_id);
+    const user = await db.getUserById(session.user_id);
     if (!user) {
       clearSessionCookie(reply, config);
       reply.status(401).send({

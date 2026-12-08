@@ -60,7 +60,7 @@ export function createDeviceAuthMiddleware(db: Repository) {
     }
 
     // 2. Fetch device
-    const device = db.getDeviceById(deviceId);
+    const device = await db.getDeviceById(deviceId);
     if (!device) {
       deny(401, 'device_not_found', 'Device not found');
       return;
@@ -77,7 +77,7 @@ export function createDeviceAuthMiddleware(db: Repository) {
     }
 
     // 3. Anti-replay nonce check
-    if (db.hasNonce(deviceId, nonce)) {
+    if (await db.hasNonce(deviceId, nonce)) {
       deny(409, 'nonce_reused', 'Nonce already used within tolerance window');
       return;
     }
@@ -107,7 +107,7 @@ export function createDeviceAuthMiddleware(db: Repository) {
     }
 
     // Store nonce valid for 5 minutes
-    db.saveNonce(deviceId, nonce, nowMs + CLOCK_SKEW_TOLERANCE_SECONDS * 1000);
+    await db.saveNonce(deviceId, nonce, nowMs + CLOCK_SKEW_TOLERANCE_SECONDS * 1000);
 
     // Attach device info to request context
     (req as any).device = device;

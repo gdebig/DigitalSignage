@@ -64,7 +64,7 @@ export class AuthService {
     return false;
   }
 
-  createSession(user: User): { session: Session; csrfToken: string } {
+  async createSession(user: User): Promise<{ session: Session; csrfToken: string }> {
     const sessionId = randomBytes(32).toString('hex');
     const csrfToken = randomBytes(24).toString('hex');
     const session: Session = {
@@ -73,7 +73,7 @@ export class AuthService {
       csrf_token: csrfToken,
       expires_at: Date.now() + 24 * 60 * 60 * 1000 // 24 hours
     };
-    this.db.createSession(session);
+    await this.db.createSession(session);
     return { session, csrfToken };
   }
 

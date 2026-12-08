@@ -114,10 +114,12 @@ export class MediaService {
     this.partsDir = safeJoin(this.mediaDir, '.parts');
     ensureSecureDir(this.mediaDir);
     ensureSecureDir(this.partsDir);
-    this.syncExistingFiles();
+    if (!this.db.init) {
+      void this.syncExistingFiles();
+    }
   }
 
-  private syncExistingFiles() {
+  async syncExistingFiles(): Promise<void> {
     if (!existsSync(this.mediaDir)) return;
     try {
       const files = readdirSync(this.mediaDir);
@@ -134,8 +136,7 @@ export class MediaService {
         if (!stat.isFile() || stat.size === 0) continue;
 
         const sha256 = file.includes('.') ? file.split('.')[0] : file;
-        // Check if already in db
-        const exists = this.db.getMediaById(sha256);
+        const exists = await this.db.getMediaById(sha256);
         if (!exists) {
           const ext = file.includes('.') ? file.split('.').pop()?.toLowerCase() : 'bin';
           const isVideo = ext === 'mp4' || ext === 'webm' || ext === 'mov';
@@ -152,7 +153,7 @@ export class MediaService {
             meta: { originalName: file },
             created_at: stat.birthtimeMs || Date.now()
           };
-          this.db.saveMedia(item);
+          await this.db.saveMedia(item);
         }
       }
     } catch (err) {
@@ -337,7 +338,7 @@ export class MediaService {
         created_at: Date.now()
       };
 
-      this.db.saveMedia(mediaItem);
+      await this.db.saveMedia(mediaItem);
       return mediaItem;
     } catch (err) {
       await cleanupPart();

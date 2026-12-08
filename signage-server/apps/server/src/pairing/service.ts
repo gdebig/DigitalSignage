@@ -33,7 +33,7 @@ export class PairingService {
     return entry.token;
   }
 
-  register(req: PairingRegisterRequest): PairingRegisterResponse {
+  async register(req: PairingRegisterRequest): Promise<PairingRegisterResponse> {
     const deviceId = randomUUID();
     // 6-character alphanumeric uppercase code
     const code = randomBytes(4)
@@ -53,7 +53,6 @@ export class PairingService {
       capabilities: req.capabilities,
       created_at: Date.now()
     };
-    this.db.saveDevice(device);
 
     const pairing: Pairing = {
       id: randomUUID(),
@@ -64,7 +63,11 @@ export class PairingService {
       expires_at: Date.now() + expiresIn * 1000,
       used: false
     };
-    this.db.savePairing(pairing);
+
+    await this.db.withTransaction(async (tx) => {
+      await tx.saveDevice(device);
+      await tx.savePairing(pairing);
+    });
 
     return {
       device_id: deviceId,
@@ -76,7 +79,7 @@ export class PairingService {
   }
 
   async pollPairing(deviceId: string, pollToken: string): Promise<PairingStatusResponse> {
-    const pairing = this.db.getPairingByDeviceId(deviceId);
+    const pairing = await this.db.getPairingByDeviceId(deviceId);
     if (!pairing || pairing.poll_token !== pollToken) {
       return { status: 'expired' };
     }
@@ -103,7 +106,7 @@ export class PairingService {
 
     while (Date.now() - startTime < maxWaitMs) {
       await new Promise((resolve) => setTimeout(resolve, 500));
-      const current = this.db.getPairingByDeviceId(deviceId);
+      const current = await this.db.getPairingByDeviceId(deviceId);
       if (current && current.used) {
         const issuedToken = this.getPendingIssuedToken(deviceId);
         if (issuedToken) {
@@ -119,90 +122,96 @@ export class PairingService {
     return { status: 'pending' };
   }
 
-  pairWithCodeOrToken(screenId: string, codeOrToken: string): { success: boolean; error?: string } {
-    const cleanCode = (codeOrToken || '').trim().toUpperCase();
-    let pairing = this.db.getPairingByCode(cleanCode);
-    if (!pairing) {
-      pairing = this.db.getPairingByQrToken((codeOrToken || '').trim());
-    }
-
-    if (!pairing) {
-      return { success: false, error: 'Kode pairing atau QR token tidak ditemukan. Pastikan 6 karakter sesuai.' };
-    }
-
-    if (pairing.expires_at < Date.now() && !pairing.used) {
-      return { success: false, error: 'Kode pairing sudah kedaluwarsa (berlaku 10 menit). Silakan buat kode baru pada layar.' };
-    }
-
-    const device = this.db.getDeviceById(pairing.device_id);
-    if (!device) {
-      return { success: false, error: 'Perangkat (node) tidak ditemukan' };
-    }
-
-    let screen = this.db.getScreenById(screenId);
-    if (!screen) {
-      screen = {
-        id: screenId,
-        name: `Screen ${screenId}`,
-        orientation: 'landscape',
-        timezone: 'Asia/Jakarta',
-        critical: false,
-        status: 'offline',
-        created_at: Date.now()
-      };
-    }
-
-    if (pairing.used) {
-      const existingScreen = this.db.getScreenByDeviceId(pairing.device_id);
-      if (existingScreen && existingScreen.id === screenId) {
-        return { success: true };
+  async pairWithCodeOrToken(
+    screenId: string,
+    codeOrToken: string
+  ): Promise<{ success: boolean; error?: string }> {
+    return await this.db.withTransaction(async (tx) => {
+      const cleanCode = (codeOrToken || '').trim().toUpperCase();
+      let pairing = await tx.getPairingByCode(cleanCode);
+      if (!pairing) {
+        pairing = await tx.getPairingByQrToken((codeOrToken || '').trim());
       }
-      if (!existingScreen) {
-        // Device exists and token was issued, but not currently attached to any screen. Link it!
-        screen.device_id = device.id;
-        screen.capabilities = device.capabilities;
-        this.db.saveScreen(screen);
-        return { success: true };
+
+      if (!pairing) {
+        return { success: false, error: 'Kode pairing atau QR token tidak ditemukan. Pastikan 6 karakter sesuai.' };
       }
-      return { success: false, error: `Kode pairing sudah terhubung ke layar "${existingScreen.name || existingScreen.id}".` };
-    }
 
-    const deviceToken = `dev_tok_${randomBytes(32).toString('hex')}`;
-    // SV-15 / SC-15: hanya simpan hash SHA-256 token di database; token plaintext hanya di RAM sementara saat handoff pairing
-    device.token_hash = hashDeviceToken(deviceToken);
-    delete device.raw_token;
-    this.db.saveDevice(device);
+      if (pairing.expires_at < Date.now() && !pairing.used) {
+        return { success: false, error: 'Kode pairing sudah kedaluwarsa (berlaku 10 menit). Silakan buat kode baru pada layar.' };
+      }
 
-    this.pendingIssuedTokens.set(device.id, {
-      token: deviceToken,
-      expiresAt: Date.now() + PAIRING_CODE_EXPIRY_MINUTES * 60 * 1000
+      const device = await tx.getDeviceById(pairing.device_id);
+      if (!device) {
+        return { success: false, error: 'Perangkat (node) tidak ditemukan' };
+      }
+
+      let screen = await tx.getScreenById(screenId);
+      if (!screen) {
+        screen = {
+          id: screenId,
+          name: `Screen ${screenId}`,
+          orientation: 'landscape',
+          timezone: 'Asia/Jakarta',
+          critical: false,
+          status: 'offline',
+          created_at: Date.now()
+        };
+      }
+
+      if (pairing.used) {
+        const existingScreen = await tx.getScreenByDeviceId(pairing.device_id);
+        if (existingScreen && existingScreen.id === screenId) {
+          return { success: true };
+        }
+        if (!existingScreen) {
+          screen.device_id = device.id;
+          screen.capabilities = device.capabilities;
+          await tx.saveScreen(screen);
+          return { success: true };
+        }
+        return { success: false, error: `Kode pairing sudah terhubung ke layar "${existingScreen.name || existingScreen.id}".` };
+      }
+
+      const deviceToken = `dev_tok_${randomBytes(32).toString('hex')}`;
+      // SV-15 / SC-15: hanya simpan hash SHA-256 token di database; token plaintext hanya di RAM sementara saat handoff pairing
+      device.token_hash = hashDeviceToken(deviceToken);
+      delete device.raw_token;
+      await tx.saveDevice(device);
+
+      this.pendingIssuedTokens.set(device.id, {
+        token: deviceToken,
+        expiresAt: Date.now() + PAIRING_CODE_EXPIRY_MINUTES * 60 * 1000
+      });
+
+      pairing.used = true;
+      delete pairing.device_token;
+      await tx.savePairing(pairing);
+
+      // Link device to screen
+      screen.device_id = device.id;
+      screen.capabilities = device.capabilities;
+      await tx.saveScreen(screen);
+
+      return { success: true };
     });
-
-    pairing.used = true;
-    delete pairing.device_token;
-    this.db.savePairing(pairing);
-
-    // Link device to screen
-    screen.device_id = device.id;
-    screen.capabilities = device.capabilities;
-    this.db.saveScreen(screen);
-
-    return { success: true };
   }
 
-  revokeDevice(deviceId: string): boolean {
-    const device = this.db.getDeviceById(deviceId);
-    if (!device) return false;
-    this.pendingIssuedTokens.delete(deviceId);
-    device.revoked_at = Date.now();
-    this.db.saveDevice(device);
+  async revokeDevice(deviceId: string): Promise<boolean> {
+    return await this.db.withTransaction(async (tx) => {
+      const device = await tx.getDeviceById(deviceId);
+      if (!device) return false;
+      this.pendingIssuedTokens.delete(deviceId);
+      device.revoked_at = Date.now();
+      await tx.saveDevice(device);
 
-    const screen = this.db.getScreenByDeviceId(deviceId);
-    if (screen) {
-      screen.status = 'offline';
-      screen.device_id = null;
-      this.db.saveScreen(screen);
-    }
-    return true;
+      const screen = await tx.getScreenByDeviceId(deviceId);
+      if (screen) {
+        screen.status = 'offline';
+        screen.device_id = null;
+        await tx.saveScreen(screen);
+      }
+      return true;
+    });
   }
 }

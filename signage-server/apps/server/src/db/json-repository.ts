@@ -15,7 +15,7 @@ import {
 import { basename } from 'node:path';
 import { safeJoin, safeJoinExistingFile } from '../security/safe-join.js';
 import { ensureSecureDir, hashDeviceToken } from '../security/secrets.js';
-import type { Repository, RepositoryOptions } from './repository.js';
+import type { MaybePromise, Repository, RepositoryOptions } from './repository.js';
 import type {
   User,
   Session,
@@ -441,6 +441,10 @@ export class JsonRepository implements Repository {
 
   public getFlushCount(): number {
     return this.flushCount;
+  }
+
+  public withTransaction<T>(fn: (tx: Repository) => MaybePromise<T>): MaybePromise<T> {
+    return fn(this);
   }
 
   public isHealthy(): boolean {

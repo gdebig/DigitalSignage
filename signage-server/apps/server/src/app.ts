@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import type { Config } from './config/index.js';
 import type { Repository } from './db/repository.js';
 import { JsonRepository } from './db/json-repository.js';
+import { PgRepository } from './db/pg-repository.js';
 import type { User } from './db/types.js';
 import { AuthService } from './auth/service.js';
 import { CaptchaService } from './auth/captcha.js';
@@ -64,7 +65,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   // Services
   const isTestEnv = config.NODE_ENV === 'test' || process.env.VITEST === 'true';
-  const db: Repository = options?.repository ?? new JsonRepository(config.STORAGE_DIR);
+  const db: Repository =
+    options?.repository ??
+    (config.DATABASE_URL
+      ? new PgRepository({ connectionString: config.DATABASE_URL, storageDir: config.STORAGE_DIR })
+      : new JsonRepository(config.STORAGE_DIR));
   const authService = new AuthService(db);
   const captchaService = new CaptchaService();
   const loginThrottle = new LoginThrottle();
@@ -76,17 +81,39 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   const updatesService = new UpdatesService(config.RELEASE_SIGNING_KEY);
   const opsService = new OpsService(db);
 
-  // Initialize initial admin user
-  const initialAdmin = db.getUserByUsername(config.ADMIN_INITIAL_USERNAME);
-  if (!initialAdmin) {
-    db.saveUser({
-      id: 'usr-admin-01',
-      username: config.ADMIN_INITIAL_USERNAME,
-      password_hash: authService.hashPassword(config.ADMIN_INITIAL_PASSWORD),
-      role: 'admin',
-      totp_enabled: false,
-      created_at: Date.now()
+  const ensureInitialAdmin = async () => {
+    const initialAdmin = await db.getUserByUsername(config.ADMIN_INITIAL_USERNAME);
+    if (!initialAdmin) {
+      await db.saveUser({
+        id: 'usr-admin-01',
+        username: config.ADMIN_INITIAL_USERNAME,
+        password_hash: authService.hashPassword(config.ADMIN_INITIAL_PASSWORD),
+        role: 'admin',
+        totp_enabled: false,
+        created_at: Date.now()
+      });
+    }
+  };
+
+  if (db.init) {
+    app.addHook('onReady', async () => {
+      await db.init!();
+      await ensureInitialAdmin();
+      await mediaService.syncExistingFiles();
     });
+  } else {
+    // Mode JsonRepository sinkron: pastikan admin awal tersedia segera setelah buildApp()
+    const initialAdmin = db.getUserByUsername(config.ADMIN_INITIAL_USERNAME);
+    if (!initialAdmin) {
+      db.saveUser({
+        id: 'usr-admin-01',
+        username: config.ADMIN_INITIAL_USERNAME,
+        password_hash: authService.hashPassword(config.ADMIN_INITIAL_PASSWORD),
+        role: 'admin',
+        totp_enabled: false,
+        created_at: Date.now()
+      });
+    }
   }
 
   // SV-07: CORS dinonaktifkan secara default (CMS same-origin).
@@ -149,17 +176,17 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   // S0-3: pembersihan nonce kadaluarsa dijalankan oleh app (satu-satunya pemilik state)
   const nonceCleanupTimer = setInterval(() => {
-    db.cleanExpiredNonces();
+    void Promise.resolve(db.cleanExpiredNonces()).catch(() => {});
   }, 60_000);
   if (typeof nonceCleanupTimer.unref === 'function') {
     nonceCleanupTimer.unref();
   }
 
-  // S0-2 / S0-3 / S0-4: hentikan timer realtime & nonce, lalu flush atomik db.json saat Fastify ditutup
+  // S0-2 / S0-3 / S0-4: hentikan timer realtime & nonce, lalu tutup repository saat Fastify ditutup
   app.addHook('onClose', async () => {
     realtimeService.close();
     clearInterval(nonceCleanupTimer);
-    db.close();
+    await db.close();
   });
 
   const deviceAuthMiddleware = createDeviceAuthMiddleware(db);
@@ -286,11 +313,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   // 2. Ops & Monitoring (S0-7: /healthz 503 saat repository tidak sehat + X-Server-Time untuk bootstrap jam)
   app.get('/healthz', async (_req, reply) => {
-    const { statusCode, body } = opsService.getHealth();
+    const { statusCode, body } = await opsService.getHealth();
     reply.header('X-Server-Time', body.timestamp);
     return reply.status(statusCode).send(body);
   });
-  app.get('/metrics', async () => opsService.getMetrics());
+  app.get('/metrics', async () => await opsService.getMetrics());
 
   // 2. Tauri Updates Feed (SV-18 / SK0-6: dinonaktifkan -> 204 No Content hingga SK2-1 minisign luring)
   app.get('/updates/:platform/latest', async (req, reply) => {
@@ -307,19 +334,19 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
 
   // Helper to get authenticated session user
-  function getSessionUser(req: any): User | null {
+  async function getSessionUser(req: any): Promise<User | null> {
     const authUser = getAuthUser(req);
     if (authUser) return authUser;
     const sessionId = readSessionCookie(req, config);
     if (!sessionId) return null;
-    const session = db.getSession(sessionId);
+    const session = await db.getSession(sessionId);
     if (!session) return null;
-    return db.getUserById(session.user_id) || null;
+    return (await db.getUserById(session.user_id)) || null;
   }
 
   // Helper to ensure request is from an admin
-  function requireAdmin(req: any, reply: any): User | null {
-    const user = getSessionUser(req);
+  async function requireAdmin(req: any, reply: any): Promise<User | null> {
+    const user = await getSessionUser(req);
     if (!user) {
       reply.status(401).send({ error: 'Sesi login tidak valid atau telah berakhir' });
       return null;
@@ -372,7 +399,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       }
     }
 
-    const user = db.getUserByUsername(normalizedUsername);
+    const user = await db.getUserByUsername(normalizedUsername);
     if (!user || !authService.verifyPassword(String(password), user.password_hash)) {
       loginThrottle.recordFailure(normalizedUsername, clientIp);
       // Respons seragam (tanpa enumerasi keberadaan akun — SV-04 / SEC-T06)
@@ -390,10 +417,10 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
     loginThrottle.recordSuccess(normalizedUsername);
 
-    const { session, csrfToken } = authService.createSession(user);
+    const { session, csrfToken } = await authService.createSession(user);
     setSessionCookie(reply, config, session.id);
 
-    db.saveAudit({
+    await db.saveAudit({
       id: randomUUID(),
       user_id: user.id,
       action: 'login',
@@ -419,7 +446,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   // SV-03 / SF-04: Pendaftaran mandiri (POST /api/v1/auth/register) dihapus; akun hanya dibuat oleh Admin.
 
   app.put('/api/v1/auth/profile', async (req, reply) => {
-    const user = getSessionUser(req);
+    const user = await getSessionUser(req);
     if (!user) {
       reply.status(401).send({ error: 'Sesi login tidak ditemukan. Silakan login kembali.' });
       return;
@@ -451,7 +478,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
         reply.status(400).send({ error: 'Username minimal 3 karakter' });
         return;
       }
-      const existing = db.getUserByUsername(trimmed);
+      const existing = await db.getUserByUsername(trimmed);
       if (existing && existing.id !== user.id) {
         reply.status(400).send({ error: `Username "${trimmed}" sudah digunakan oleh akun lain.` });
         return;
@@ -462,9 +489,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (name !== undefined) user.name = String(name).trim();
     if (email !== undefined) user.email = String(email).trim();
 
-    db.saveUser(user);
+    await db.saveUser(user);
 
-    db.saveAudit({
+    await db.saveAudit({
       id: randomUUID(),
       user_id: user.id,
       action: 'update_profile',
@@ -491,7 +518,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   app.post('/api/v1/auth/logout', async (req, reply) => {
     const sessionId = readSessionCookie(req, config);
     if (sessionId) {
-      db.deleteSession(sessionId);
+      await db.deleteSession(sessionId);
     }
     clearSessionCookie(reply, config);
     return { ok: true };
@@ -502,12 +529,12 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (!sessionId) {
       return { user: null };
     }
-    const session = db.getSession(sessionId);
+    const session = await db.getSession(sessionId);
     if (!session) {
       clearSessionCookie(reply, config);
       return { user: null };
     }
-    const user = db.getUserById(session.user_id);
+    const user = await db.getUserById(session.user_id);
     if (!user) {
       clearSessionCookie(reply, config);
       return { user: null };
@@ -527,10 +554,10 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   // User Management Endpoints (Admin Role Only)
   app.get('/api/v1/users', async (req, reply) => {
-    const admin = requireAdmin(req, reply);
+    const admin = await requireAdmin(req, reply);
     if (!admin) return;
 
-    return db.listUsers().map((u) => ({
+    return (await db.listUsers()).map((u) => ({
       id: u.id,
       username: u.username,
       role: u.role,
@@ -542,7 +569,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
 
   app.post('/api/v1/users', async (req, reply) => {
-    const admin = requireAdmin(req, reply);
+    const admin = await requireAdmin(req, reply);
     if (!admin) return;
 
     const { username, password, role, name, email, allowed_groups } = req.body as any;
@@ -562,7 +589,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       return;
     }
 
-    const existing = db.getUserByUsername(trimmed);
+    const existing = await db.getUserByUsername(trimmed);
     if (existing) {
       reply.status(400).send({ error: `Username "${trimmed}" sudah digunakan.` });
       return;
@@ -583,9 +610,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       created_at: Date.now()
     };
 
-    db.saveUser(newUser);
+    await db.saveUser(newUser);
 
-    db.saveAudit({
+    await db.saveAudit({
       id: randomUUID(),
       user_id: admin.id,
       action: 'create_user',
@@ -608,11 +635,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
 
   app.put('/api/v1/users/:id', async (req, reply) => {
-    const admin = requireAdmin(req, reply);
+    const admin = await requireAdmin(req, reply);
     if (!admin) return;
 
     const { id } = req.params as { id: string };
-    const targetUser = db.getUserById(id);
+    const targetUser = await db.getUserById(id);
     if (!targetUser) {
       reply.status(404).send({ error: 'User tidak ditemukan' });
       return;
@@ -627,7 +654,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
         return;
       }
       if (targetUser.role === 'admin' && role !== 'admin') {
-        const adminCount = db.listUsers().filter((u) => u.role === 'admin').length;
+        const adminCount = (await db.listUsers()).filter((u) => u.role === 'admin').length;
         if (adminCount <= 1) {
           reply.status(400).send({ error: 'Tidak dapat mengubah role admin terakhir di sistem' });
           return;
@@ -638,7 +665,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
     if (username && username.trim() !== targetUser.username) {
       const trimmed = username.trim();
-      const existing = db.getUserByUsername(trimmed);
+      const existing = await db.getUserByUsername(trimmed);
       if (existing && existing.id !== targetUser.id) {
         reply.status(400).send({ error: `Username "${trimmed}" sudah digunakan.` });
         return;
@@ -650,9 +677,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (email !== undefined) targetUser.email = String(email).trim();
     if (Array.isArray(allowed_groups)) targetUser.allowed_groups = allowed_groups.map(String);
 
-    db.saveUser(targetUser);
+    await db.saveUser(targetUser);
 
-    db.saveAudit({
+    await db.saveAudit({
       id: randomUUID(),
       user_id: admin.id,
       action: 'update_user',
@@ -675,7 +702,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
 
   app.delete('/api/v1/users/:id', async (req, reply) => {
-    const admin = requireAdmin(req, reply);
+    const admin = await requireAdmin(req, reply);
     if (!admin) return;
 
     const { id } = req.params as { id: string };
@@ -684,23 +711,23 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       return;
     }
 
-    const targetUser = db.getUserById(id);
+    const targetUser = await db.getUserById(id);
     if (!targetUser) {
       reply.status(404).send({ error: 'User tidak ditemukan' });
       return;
     }
 
     if (targetUser.role === 'admin') {
-      const adminCount = db.listUsers().filter((u) => u.role === 'admin').length;
+      const adminCount = (await db.listUsers()).filter((u) => u.role === 'admin').length;
       if (adminCount <= 1) {
         reply.status(400).send({ error: 'Tidak dapat menghapus admin terakhir di sistem' });
         return;
       }
     }
 
-    db.deleteUser(id);
+    await db.deleteUser(id);
 
-    db.saveAudit({
+    await db.saveAudit({
       id: randomUUID(),
       user_id: admin.id,
       action: 'delete_user',
@@ -714,7 +741,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
 
   app.post('/api/v1/users/:id/reset-password', async (req, reply) => {
-    const admin = requireAdmin(req, reply);
+    const admin = await requireAdmin(req, reply);
     if (!admin) return;
 
     const { id } = req.params as { id: string };
@@ -725,16 +752,16 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       return;
     }
 
-    const targetUser = db.getUserById(id);
+    const targetUser = await db.getUserById(id);
     if (!targetUser) {
       reply.status(404).send({ error: 'User tidak ditemukan' });
       return;
     }
 
     targetUser.password_hash = authService.hashPassword(String(new_password));
-    db.saveUser(targetUser);
+    await db.saveUser(targetUser);
 
-    db.saveAudit({
+    await db.saveAudit({
       id: randomUUID(),
       user_id: admin.id,
       action: 'reset_password',
@@ -754,7 +781,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(400).send({ error: 'Validation failed', details: parse.error.format() });
       return;
     }
-    const res = pairingService.register(parse.data);
+    const res = await pairingService.register(parse.data);
     reply.status(201).send(res);
   });
 
@@ -777,7 +804,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     // Manifest endpoint with ETag & If-None-Match support
     playerRoutes.get('/api/v1/player/manifest', async (req, reply) => {
       const device = (req as any).device;
-      const screen = db.getScreenByDeviceId(device.id);
+      const screen = await db.getScreenByDeviceId(device.id);
       if (!screen) {
         reply.status(404).send({
           error: 'Device not paired to any active screen',
@@ -787,7 +814,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
         return;
       }
 
-      const { manifest, etag } = manifestService.getManifestForScreen(screen.id);
+      const { manifest, etag } = await manifestService.getManifestForScreen(screen.id);
       const ifNoneMatch = req.headers['if-none-match'];
 
       if (ifNoneMatch && ifNoneMatch === etag) {
@@ -802,7 +829,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     // Asset streaming endpoint with Range support
     playerRoutes.get('/api/v1/player/assets/:id', async (req, reply) => {
       const { id } = req.params as { id: string };
-      const media = db.getMediaById(id);
+      const media = await db.getMediaById(id);
       if (!media) {
         reply.status(404).send({ error: 'Asset not found' });
         return;
@@ -824,12 +851,12 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     // Node status update
     playerRoutes.post('/api/v1/player/status', async (req, reply) => {
       const device = (req as any).device;
-      const screen = db.getScreenByDeviceId(device.id);
+      const screen = await db.getScreenByDeviceId(device.id);
       const body = req.body as any;
       if (screen && body.state) {
         screen.status = body.state;
         screen.last_heartbeat_at = Date.now();
-        db.saveScreen(screen);
+        await db.saveScreen(screen);
       }
       return { ok: true };
     });
@@ -838,7 +865,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     playerRoutes.post('/api/v1/player/events', async (req, reply) => {
       const device = (req as any).device;
       const body = req.body as any;
-      db.saveEvent({
+      await db.saveEvent({
         id: randomUUID(),
         device_id: device.id,
         kind: body.kind || 'unknown',
@@ -853,9 +880,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       const device = (req as any).device;
       const body = req.body as any;
       if (body && body.type === 'screenshot' && body.data) {
-        const screen = db.getScreenByDeviceId(device.id);
+        const screen = await db.getScreenByDeviceId(device.id);
         if (screen) {
-          db.saveScreenScreenshot(screen.id, String(body.data), body.captured_at || Date.now());
+          await db.saveScreenScreenshot(screen.id, String(body.data), body.captured_at || Date.now());
         }
       }
       return { ok: true, message: 'Upload received successfully' };
@@ -864,7 +891,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     // Node diagnostic check
     playerRoutes.get('/api/v1/player/check', async (req, reply) => {
       const device = (req as any).device;
-      const screen = db.getScreenByDeviceId(device.id);
+      const screen = await db.getScreenByDeviceId(device.id);
       return {
         server_time: Date.now(),
         device_id: device.id,
@@ -889,14 +916,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     };
   });
 
-  const refreshScreenManifests = (screenIdOrAll?: string) => {
+  const refreshScreenManifests = async (screenIdOrAll?: string) => {
     const screensToRefresh = screenIdOrAll
-      ? [db.getScreenById(screenIdOrAll)].filter(Boolean)
-      : db.listScreens();
+      ? [await db.getScreenById(screenIdOrAll)].filter(Boolean)
+      : await db.listScreens();
     for (const s of screensToRefresh) {
       if (s) {
-        manifestService.buildManifestForScreen(s);
-        realtimeService.notifyManifestChanged(s.id, `v-${Date.now()}`);
+        await manifestService.buildManifestForScreen(s);
+        await realtimeService.notifyManifestChanged(s.id, `v-${Date.now()}`);
       }
     }
   };
@@ -904,7 +931,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   // Screens CRUD (SV-02 + per-group authorization)
   app.get('/api/v1/screens', async (req) => {
     const user = getAuthUser(req)!;
-    return db.listScreens().filter((s) => canAccessScreen(user, s));
+    return (await db.listScreens()).filter((s) => canAccessScreen(user, s));
   });
 
   app.post('/api/v1/screens', async (req) => {
@@ -922,15 +949,15 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       status: 'offline' as const,
       created_at: Date.now()
     };
-    db.saveScreen(screen);
-    refreshScreenManifests(screen.id);
+    await db.saveScreen(screen);
+    await refreshScreenManifests(screen.id);
     return screen;
   });
 
   app.get('/api/v1/screens/:id', async (req, reply) => {
     const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
-    const screen = db.getScreenById(id);
+    const screen = await db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
@@ -945,7 +972,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   app.get('/api/v1/screens/:id/screenshot', async (req, reply) => {
     const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
-    const screen = db.getScreenById(id);
+    const screen = await db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
@@ -957,7 +984,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     return {
       screen_id: screen.id,
       screen_name: screen.name,
-      screenshot: db.readScreenScreenshotDataUrl(screen.id),
+      screenshot: await db.readScreenScreenshotDataUrl(screen.id),
       captured_at: screen.last_screenshot_at || null
     };
   });
@@ -965,7 +992,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   app.put('/api/v1/screens/:id', async (req, reply) => {
     const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
-    const screen = db.getScreenById(id);
+    const screen = await db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
@@ -986,26 +1013,26 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (body.orientation !== undefined) screen.orientation = body.orientation;
     if (body.playlist_id !== undefined) screen.playlist_id = body.playlist_id || null;
     if (body.timezone !== undefined) screen.timezone = body.timezone;
-    db.saveScreen(screen);
-    refreshScreenManifests(screen.id);
+    await db.saveScreen(screen);
+    await refreshScreenManifests(screen.id);
     return screen;
   });
 
   app.delete('/api/v1/screens/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const screen = db.getScreenById(id);
+    const screen = await db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
     }
-    db.deleteScreen(id);
+    await db.deleteScreen(id);
     return { ok: true, message: `Screen ${id} deleted` };
   });
 
   // Groups CRUD (SV-02 + per-group authorization)
   app.get('/api/v1/groups', async (req) => {
     const user = getAuthUser(req)!;
-    return db.listGroups().filter((g) => canAccessGroup(user, g.id));
+    return (await db.listGroups()).filter((g) => canAccessGroup(user, g.id));
   });
 
   app.post('/api/v1/groups', async (req, reply) => {
@@ -1021,14 +1048,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       playlist_id: body.playlist_id || null,
       created_at: Date.now()
     };
-    db.saveGroup(group);
+    await db.saveGroup(group);
     return group;
   });
 
   app.get('/api/v1/groups/:id', async (req, reply) => {
     const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
-    const group = db.getGroupById(id);
+    const group = await db.getGroupById(id);
     if (!group) {
       reply.status(404).send({ error: 'Group not found' });
       return;
@@ -1043,7 +1070,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   app.put('/api/v1/groups/:id', async (req, reply) => {
     const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
-    const group = db.getGroupById(id);
+    const group = await db.getGroupById(id);
     if (!group) {
       reply.status(404).send({ error: 'Group not found' });
       return;
@@ -1056,12 +1083,12 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (body.name !== undefined) group.name = body.name.trim();
     if (body.description !== undefined) group.description = body.description;
     if (body.playlist_id !== undefined) group.playlist_id = body.playlist_id || null;
-    db.saveGroup(group);
+    await db.saveGroup(group);
 
     // Refresh manifests of screens in this group
-    for (const s of db.listScreens()) {
+    for (const s of await db.listScreens()) {
       if (s.group_id === id) {
-        refreshScreenManifests(s.id);
+        await refreshScreenManifests(s.id);
       }
     }
     return group;
@@ -1069,13 +1096,13 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   app.delete('/api/v1/groups/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const group = db.getGroupById(id);
+    const group = await db.getGroupById(id);
     if (!group) {
       reply.status(404).send({ error: 'Group not found' });
       return;
     }
-    db.deleteGroup(id);
-    refreshScreenManifests();
+    await db.deleteGroup(id);
+    await refreshScreenManifests();
     return { ok: true, message: `Group ${id} deleted` };
   });
 
@@ -1083,7 +1110,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   app.post('/api/v1/groups/:id/reload', async (req, reply) => {
     const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
-    const group = db.getGroupById(id);
+    const group = await db.getGroupById(id);
     if (!group) {
       reply.status(404).send({ error: 'Group not found' });
       return;
@@ -1092,11 +1119,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(403).send({ error: 'Akses ditolak: grup berada di luar izin Anda', code: 'forbidden' });
       return;
     }
-    const screens = db.listScreens().filter((s) => s.group_id === id);
+    const screens = (await db.listScreens()).filter((s) => s.group_id === id);
     let sentCount = 0;
     for (const screen of screens) {
       if (screen.device_id) {
-        const sent = realtimeService.sendCommand(screen.id, 'cmd.reload');
+        const sent = await realtimeService.sendCommand(screen.id, 'cmd.reload');
         if (sent) sentCount++;
       }
     }
@@ -1110,7 +1137,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   // Playlists CRUD
   app.get('/api/v1/playlists', async () => {
-    return db.listPlaylists();
+    return await db.listPlaylists();
   });
 
   app.post('/api/v1/playlists', async (req, reply) => {
@@ -1127,14 +1154,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       created_at: Date.now(),
       updated_at: Date.now()
     };
-    db.savePlaylist(playlist);
-    refreshScreenManifests();
+    await db.savePlaylist(playlist);
+    await refreshScreenManifests();
     return playlist;
   });
 
   app.get('/api/v1/playlists/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const playlist = db.getPlaylistById(id);
+    const playlist = await db.getPlaylistById(id);
     if (!playlist) {
       reply.status(404).send({ error: 'Playlist not found' });
       return;
@@ -1144,7 +1171,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   app.put('/api/v1/playlists/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const playlist = db.getPlaylistById(id);
+    const playlist = await db.getPlaylistById(id);
     if (!playlist) {
       reply.status(404).send({ error: 'Playlist not found' });
       return;
@@ -1154,20 +1181,20 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (body.description !== undefined) playlist.description = body.description;
     if (body.items !== undefined && Array.isArray(body.items)) playlist.items = body.items;
     playlist.updated_at = Date.now();
-    db.savePlaylist(playlist);
-    refreshScreenManifests();
+    await db.savePlaylist(playlist);
+    await refreshScreenManifests();
     return playlist;
   });
 
   app.delete('/api/v1/playlists/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const playlist = db.getPlaylistById(id);
+    const playlist = await db.getPlaylistById(id);
     if (!playlist) {
       reply.status(404).send({ error: 'Playlist not found' });
       return;
     }
-    db.deletePlaylist(id);
-    refreshScreenManifests();
+    await db.deletePlaylist(id);
+    await refreshScreenManifests();
     return { ok: true, message: `Playlist ${id} deleted` };
   });
 
@@ -1178,29 +1205,29 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(400).send({ error: 'Pairing code required' });
       return;
     }
-    const res = pairingService.pairWithCodeOrToken(id, code);
+    const res = await pairingService.pairWithCodeOrToken(id, code);
     if (!res.success) {
       reply.status(400).send({ error: res.error });
       return;
     }
-    refreshScreenManifests(id);
+    await refreshScreenManifests(id);
     return { ok: true, message: 'Screen paired successfully' };
   });
 
   app.post('/api/v1/screens/:id/unpair', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const screen = db.getScreenById(id);
+    const screen = await db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
     }
     if (screen.device_id) {
-      pairingService.revokeDevice(screen.device_id);
+      await pairingService.revokeDevice(screen.device_id);
     }
     screen.device_id = null;
     screen.status = 'offline';
-    db.saveScreen(screen);
-    refreshScreenManifests(id);
+    await db.saveScreen(screen);
+    await refreshScreenManifests(id);
     return { ok: true, message: 'Screen unpaired successfully' };
   });
 
@@ -1212,7 +1239,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(400).send({ error: 'Command required' });
       return;
     }
-    const screen = db.getScreenById(id);
+    const screen = await db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
@@ -1230,12 +1257,12 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(400).send({ error: 'Layar belum dipasangkan dengan perangkat player' });
       return;
     }
-    const sent = realtimeService.sendCommand(id, cmd, params || {});
+    const sent = await realtimeService.sendCommand(id, cmd, params || {});
     return { ok: true, sent, screen_status: screen.status };
   });
 
   app.get('/api/v1/media', async () => {
-    return db.listMedia();
+    return await db.listMedia();
   });
 
   app.post('/api/v1/media/upload', async (req, reply) => {
@@ -1249,7 +1276,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       const media = await mediaService.saveUploadedStream(data.filename, data.file, user.id);
 
       // Refresh all screen manifests to immediately include new media
-      refreshScreenManifests();
+      await refreshScreenManifests();
 
       return media;
     } catch (err) {
@@ -1268,7 +1295,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   app.delete('/api/v1/media/:id', async (req, reply) => {
     const user = getAuthUser(req)!;
     const { id } = req.params as { id: string };
-    const media = db.getMediaById(id);
+    const media = await db.getMediaById(id);
     if (!media) {
       reply.status(404).send({ error: 'Media not found' });
       return;
@@ -1277,32 +1304,31 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(403).send({ error: 'Akses ditolak: Kontributor hanya dapat menghapus media miliknya sendiri', code: 'forbidden' });
       return;
     }
-    db.deleteMedia(id);
-    refreshScreenManifests();
+    await db.deleteMedia(id);
+    await refreshScreenManifests();
     return { ok: true, message: `Media ${id} deleted` };
   });
 
   app.get('/api/v1/audit', async () => {
-    return db.listAudit();
+    return await db.listAudit();
   });
 
   app.get('/api/v1/audit/me', async (req) => {
     const user = getAuthUser(req)!;
-    return db.listAudit().filter((a) => a.user_id === user.id);
+    return (await db.listAudit()).filter((a) => a.user_id === user.id);
   });
 
   app.get('/api/v1/proofofplay', async (req) => {
     const user = getAuthUser(req)!;
     if (user.role === 'admin') {
-      return db.listProofOfPlay();
+      return await db.listProofOfPlay();
     }
     const allowedScreenIds = new Set(
-      db
-        .listScreens()
+      (await db.listScreens())
         .filter((s) => canAccessScreen(user, s))
         .map((s) => s.id)
     );
-    return db.listProofOfPlay().filter((p) => allowedScreenIds.has(p.screen_id));
+    return (await db.listProofOfPlay()).filter((p) => allowedScreenIds.has(p.screen_id));
   });
 
   app.setNotFoundHandler((req, reply) => {

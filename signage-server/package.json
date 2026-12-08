@@ -21,7 +21,8 @@
     "test:contract": "vitest run packages/protocol/test/contract.test.ts",
     "test:security": "vitest run apps/server/test/security.test.ts",
     "test:fault": "vitest run tools/fault/fault.test.ts",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "migrate:json-to-pg": "node apps/server/dist/db/migrate-json-to-pg.js"
   },
   "devDependencies": {
     "@types/node": "^22.13.4",
