@@ -13,7 +13,8 @@ export const commandKindSchema = z.enum([
   'cmd.check',
   'cmd.rename',
   'cmd.reset',
-  'cmd.migrate'
+  'cmd.migrate',
+  'cmd.power'
 ]);
 
 export const eventKindSchema = z.enum([
@@ -97,11 +98,19 @@ export const welcomePayloadSchema = z.object({
   manifest_version: z.string().min(1)
 });
 
+export const displayPowerDesiredSchema = z.enum(['on', 'standby', 'unknown']);
+export const displayPowerActualSchema = z.enum(['on', 'standby', 'absent', 'unknown']);
+export const displayPowerStatusSchema = z.object({
+  desired: displayPowerDesiredSchema,
+  actual: displayPowerActualSchema
+});
+
 export const statusPayloadSchema = z.object({
   state: nodeStateSchema,
   now_playing: z.string().nullable(),
   free_bytes: z.number().int().nonnegative(),
-  failed_assets: z.array(z.string())
+  failed_assets: z.array(z.string()),
+  display: displayPowerStatusSchema.optional()
 });
 
 export const heartbeatPayloadSchema = z.object({
@@ -114,7 +123,8 @@ export const heartbeatPayloadSchema = z.object({
   mem: z.number().min(0).max(100),
   error_count: z.number().int().nonnegative(),
   mode: z.string().min(1),
-  uptime_s: z.number().int().nonnegative()
+  uptime_s: z.number().int().nonnegative(),
+  display: displayPowerStatusSchema.optional()
 });
 
 export const ackPayloadSchema = z.object({
@@ -153,6 +163,17 @@ export const pinVerifierSchema = z.object({
   hash: z.string().min(1)
 });
 
+export const powerWindowSchema = z.object({
+  days: z.array(z.enum(['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'])).optional(),
+  on: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  off: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+});
+
+export const powerPolicySchema = z.object({
+  windows: z.array(powerWindowSchema),
+  tz: z.string().min(1)
+});
+
 export const policySchema = z.object({
   domain_allowlist: z.array(z.string()),
   heartbeat_s: z.number().int().positive(),
@@ -164,7 +185,8 @@ export const policySchema = z.object({
     })
     .nullable(),
   volume: z.number().min(0).max(100),
-  free_space_min: z.string().min(1)
+  free_space_min: z.string().min(1),
+  power: powerPolicySchema.optional()
 });
 
 export const manifestAssetSchema = z.object({

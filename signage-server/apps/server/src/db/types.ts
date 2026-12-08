@@ -1,5 +1,6 @@
 import type {
   Capabilities,
+  DisplayPowerStatus,
   Manifest,
   NodeState,
   PinVerifier,
@@ -88,6 +89,7 @@ export interface ScreenDiagnostics {
   manifest_version?: string | null;
   has_screenshot?: boolean;
   last_screenshot_at?: number | null;
+  display?: DisplayPowerStatus | null;
   updated_at?: number | null;
 }
 

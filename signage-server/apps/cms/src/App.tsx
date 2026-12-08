@@ -8,6 +8,11 @@ import {
   isLowDisk,
   type ScreenDiagnostics
 } from './diagnostics.ts';
+import {
+  formatDisplayPowerBadge,
+  formatPowerScheduleSummary,
+  type PowerSchedulePolicy
+} from './power-schedule.ts';
 
 interface User {
   id: string;
@@ -53,6 +58,7 @@ interface Screen {
   last_heartbeat_at?: number;
   last_screenshot_at?: number | null;
   device_id?: string;
+  policy?: { power?: PowerSchedulePolicy } | null;
   diagnostics?: ScreenDiagnostics | null;
 }
 
@@ -527,11 +533,11 @@ export default function App() {
     }
   }
 
-  async function handleSendCommand(screenId: string, cmd: string) {
+  async function handleSendCommand(screenId: string, cmd: string, params?: Record<string, any>) {
     try {
       const res = await apiFetch(`/api/v1/screens/${screenId}/commands`, {
         method: 'POST',
-        body: JSON.stringify({ cmd })
+        body: JSON.stringify(params ? { cmd, params } : { cmd })
       });
       if (res && res.sent) {
         alert(`Perintah ${cmd} berhasil dikirim ke layar!`);
@@ -1198,6 +1204,8 @@ export default function App() {
                   const diskLow = isLowDisk(diag?.free_bytes);
                   const tempHigh = isHighTemp(diag?.temp_c);
                   const hasSavedScreenshot = Boolean(diag?.has_screenshot || screen.last_screenshot_at);
+                  const displayPowerBadge = formatDisplayPowerBadge(diag?.display);
+                  const powerScheduleText = formatPowerScheduleSummary(screen.policy?.power);
 
                   return (
                     <div key={screen.id} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', padding: '1.25rem', display: 'flex', flexDirection: 'column' }}>
@@ -1297,6 +1305,15 @@ export default function App() {
                         </div>
                       </div>
 
+                      <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                        <div style={{ color: displayPowerBadge.color, fontWeight: displayPowerBadge.mismatch ? 'bold' : 'normal' }}>
+                          ⚡ {displayPowerBadge.label}
+                        </div>
+                        <div style={{ color: '#94a3b8' }}>
+                          🕒 Jadwal Daya: {powerScheduleText}
+                        </div>
+                      </div>
+
                       <div style={{ marginTop: 'auto', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                         {!screen.device_id ? (
                           <button
@@ -1314,6 +1331,24 @@ export default function App() {
                             >
                               🔄 Reload
                             </button>
+                            {currentUser?.role === 'admin' && (
+                              <>
+                                <button
+                                  onClick={() => handleSendCommand(screen.id, 'cmd.power', { state: 'on' })}
+                                  style={{ padding: '0.35rem 0.6rem', background: '#166534', color: '#dcfce7', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}
+                                  title="Kirim perintah CEC nyalakan layar (cmd.power on)"
+                                >
+                                  🟢 On
+                                </button>
+                                <button
+                                  onClick={() => handleSendCommand(screen.id, 'cmd.power', { state: 'standby' })}
+                                  style={{ padding: '0.35rem 0.6rem', background: '#475569', color: '#f1f5f9', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}
+                                  title="Kirim perintah CEC standby layar (cmd.power standby)"
+                                >
+                                  🌙 Standby
+                                </button>
+                              </>
+                            )}
                             <button
                               onClick={() => handleTakeScreenshot(screen.id, screen.name)}
                               style={{ padding: '0.35rem 0.6rem', background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}

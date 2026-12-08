@@ -21,6 +21,10 @@ export interface ScreenDiagnostics {
   manifest_version?: string | null;
   has_screenshot?: boolean;
   last_screenshot_at?: number | null;
+  display?: {
+    desired: 'on' | 'standby' | 'unknown';
+    actual: 'on' | 'standby' | 'absent' | 'unknown';
+  } | null;
   updated_at?: number | null;
 }
 

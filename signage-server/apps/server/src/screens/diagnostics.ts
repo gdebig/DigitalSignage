@@ -64,6 +64,14 @@ export function mergeScreenTelemetry(
   if (typeof patch.degraded_reason === 'string') {
     next.degraded_reason = patch.degraded_reason.trim() || null;
   }
+  if (patch.display && typeof patch.display === 'object') {
+    const desired = patch.display.desired;
+    const actual = patch.display.actual;
+    const validDesired = desired === 'on' || desired === 'standby' || desired === 'unknown' ? desired : 'unknown';
+    const validActual =
+      actual === 'on' || actual === 'standby' || actual === 'absent' || actual === 'unknown' ? actual : 'unknown';
+    next.display = { desired: validDesired, actual: validActual };
+  }
 
   next.updated_at = now;
   return next;
@@ -155,6 +163,7 @@ export function computeScreenDiagnostics(
     manifest_version: stored.manifest_version ?? null,
     has_screenshot: Boolean(screen.last_screenshot_path || screen.last_screenshot),
     last_screenshot_at: screen.last_screenshot_at ?? null,
+    display: stored.display ?? null,
     updated_at: stored.updated_at ?? screen.last_heartbeat_at ?? null
   };
 }

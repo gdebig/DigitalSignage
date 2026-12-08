@@ -11,7 +11,8 @@ export type CommandKind =
   | 'cmd.check'
   | 'cmd.rename'
   | 'cmd.reset'
-  | 'cmd.migrate';
+  | 'cmd.migrate'
+  | 'cmd.power';
 
 export type EventKind =
   | 'fullscreen_exit'
@@ -101,11 +102,20 @@ export interface WelcomePayload {
   manifest_version: string;
 }
 
+export type DisplayPowerDesired = 'on' | 'standby' | 'unknown';
+export type DisplayPowerActual = 'on' | 'standby' | 'absent' | 'unknown';
+
+export interface DisplayPowerStatus {
+  desired: DisplayPowerDesired;
+  actual: DisplayPowerActual;
+}
+
 export interface StatusPayload {
   state: NodeState;
   now_playing: string | null;
   free_bytes: number;
   failed_assets: string[];
+  display?: DisplayPowerStatus;
 }
 
 export interface HeartbeatPayload {
@@ -119,6 +129,7 @@ export interface HeartbeatPayload {
   error_count: number;
   mode: string;
   uptime_s: number;
+  display?: DisplayPowerStatus;
 }
 
 export interface AckPayload {
@@ -157,6 +168,17 @@ export interface PinVerifier {
   hash: string;
 }
 
+export interface PowerWindow {
+  days?: Array<'MO' | 'TU' | 'WE' | 'TH' | 'FR' | 'SA' | 'SU'>;
+  on: string; // HH:MM
+  off: string; // HH:MM
+}
+
+export interface PowerPolicy {
+  windows: PowerWindow[];
+  tz: string;
+}
+
 export interface Policy {
   domain_allowlist: string[];
   heartbeat_s: number;
@@ -164,6 +186,7 @@ export interface Policy {
   download_window: { start: string; end: string } | null;
   volume: number;
   free_space_min: string;
+  power?: PowerPolicy;
 }
 
 export interface SigningKeyInfo {

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { powerPolicySchema } from '@signage/protocol';
 
 import type { Config } from './config/index.js';
 import type { Repository } from './db/repository.js';
@@ -1149,6 +1150,35 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (body.orientation !== undefined) screen.orientation = body.orientation;
     if (body.playlist_id !== undefined) screen.playlist_id = body.playlist_id || null;
     if (body.timezone !== undefined) screen.timezone = body.timezone;
+    if (body.policy && typeof body.policy === 'object') {
+      const basePolicy = screen.policy || {
+        domain_allowlist: ['*'],
+        heartbeat_s: 30,
+        download_parallel: 2,
+        download_window: null,
+        volume: 80,
+        free_space_min: '10%'
+      };
+      const nextPolicy = { ...basePolicy };
+      if (body.policy.volume !== undefined) nextPolicy.volume = Number(body.policy.volume);
+      if (body.policy.heartbeat_s !== undefined) nextPolicy.heartbeat_s = Number(body.policy.heartbeat_s);
+      if (body.policy.power !== undefined) {
+        if (body.policy.power === null) {
+          delete (nextPolicy as any).power;
+        } else {
+          const parsedPower = powerPolicySchema.safeParse(body.policy.power);
+          if (!parsedPower.success) {
+            reply.status(400).send({
+              error: 'policy.power tidak valid (wajib windows[{on: HH:MM, off: HH:MM, days?}] & tz)',
+              details: parsedPower.error.flatten()
+            });
+            return;
+          }
+          nextPolicy.power = parsedPower.data;
+        }
+      }
+      screen.policy = nextPolicy;
+    }
     await db.saveScreen(screen);
     await refreshScreenManifests(screen.id);
     return screen;
@@ -1490,6 +1520,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (!screen.device_id) {
       reply.status(400).send({ error: 'Layar belum dipasangkan dengan perangkat player' });
       return;
+    }
+    // S2-3: Validasi ketat parameter perintah cmd.power
+    if (cmd === 'cmd.power') {
+      const state = params?.state;
+      if (state !== 'on' && state !== 'standby') {
+        reply.status(400).send({ error: 'cmd.power wajib menyertakan params.state ("on" atau "standby")' });
+        return;
+      }
     }
     const sent = await realtimeService.sendCommand(id, cmd, params || {});
     return { ok: true, sent, screen_status: screen.status };
