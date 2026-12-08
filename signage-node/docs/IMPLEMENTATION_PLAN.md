@@ -109,9 +109,13 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     2. Tambahkan skrip `build:web` pada `signage-node/package.json` dan perbarui `apps/web/vite.config.ts` dengan `resolveProxyTargets(env)` yang membaca `SERVER_URL` untuk proksi `/api`, `/ws`, dan `/healthz` pada `server` maupun `preview` (tetap ketat pada `127.0.0.1:5174`).
     3. Jalankan `pnpm build:web`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `[x]`, dan commit `N0-6`.
 
-- [ ] **N0-7 Autoplay & Chromium** (`signage-kiosk.sh`, `main.ts`)
+- [x] **N0-7 Autoplay & Chromium** (`signage-kiosk.sh`, `main.ts`)
   - Flag: `--kiosk --noerrdialogs --disable-infobars --no-first-run --disable-session-crashed-bubble --autoplay-policy=no-user-gesture-required --check-for-update-interval=31536000 --password-store=basic --user-data-dir=/var/lib/signage/chromium-profile`; pembersih `Singleton*` dan `exit_type` tiap iterasi gelung; tunggu `GET /` lokal ≤ 120 dtk. Pertahankan cadangan video bisu + lencana.
   - Selesai bila: video bersuara tayang otomatis setelah reboot tanpa interaksi pada profil A dan B; setelah `kill -9 chromium` kembali tayang ≤ 10 dtk; tidak muncul dialog "Restore pages".
+  - **Rencana singkat N0-7 (2026-12-08):**
+    1. Tulis uji `test/kiosk-autoplay.test.ts` lebih dulu (TDD Red): (a) uji unit helper `attemptVideoAutoplay()` untuk autoplay bersuara berhasil (badge tersembunyi), fallback video bisu + tampilkan `#audio-unmute-badge` saat `NotAllowedError`, dan pengabaian `AbortError`; (b) uji eksekusi runtime nyata `deploy/linux/signage-kiosk.sh` terhadap server HTTP lokal & mock Chromium: memverifikasi seluruh flag wajib, pembersihan `Singleton*` & `Preferences` (termasuk JSON berspasi) pada iterasi ke-1, pengiriman `kill -9` ke proses browser lalu relaunch otomatis `≤ 10` detik dengan pembersihan ulang pada iterasi ke-2, serta keluar bersih pada `SIGTERM`.
+    2. Ekstrak helper `attemptVideoAutoplay()` di `apps/web/src/autoplay.ts` dan pakai di `apps/web/src/main.ts`; perkuat `deploy/linux/signage-kiosk.sh` agar mendukung `SIGNAGE_BROWSER_BIN` untuk harness uji serta regex `sed -E` toleran spasi pada `exited_cleanly`/`exit_type`.
+    3. Jalankan `pnpm build:web`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `[x]`, dan commit `N0-7`.
 
 - [ ] **N0-8 Cadangan tampilan & lewati item rusak** (N-08/AN-20; `renderer.ts`, `scheduler.ts`)
   - Item gagal (error elemen media, gagal muat) dilewati ≤ 2 dtk, `error_count++`, event `render_error`; bila playlist kosong/semua gagal → `fallback.html` (iframe lokal atau route `/fallback`).

@@ -26,6 +26,14 @@ handle_stop_signal() {
   STOP_REQUESTED=1
   if [[ -n "$BROWSER_PID" ]] && kill -0 "$BROWSER_PID" 2>/dev/null; then
     kill -TERM "$BROWSER_PID" 2>/dev/null || true
+    local i
+    for i in 1 2 3 4 5 6; do
+      kill -0 "$BROWSER_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    if kill -0 "$BROWSER_PID" 2>/dev/null; then
+      kill -KILL "$BROWSER_PID" 2>/dev/null || true
+    fi
     wait "$BROWSER_PID" 2>/dev/null || true
   fi
   exit 0
@@ -58,6 +66,10 @@ wait_for_local_player() {
 }
 
 find_browser() {
+  if [[ -n "${SIGNAGE_BROWSER_BIN:-}" && -x "${SIGNAGE_BROWSER_BIN}" ]]; then
+    printf '%s\n' "${SIGNAGE_BROWSER_BIN}"
+    return 0
+  fi
   local candidate
   for candidate in chromium-browser chromium google-chrome-stable google-chrome; do
     if command -v "$candidate" >/dev/null 2>&1; then
@@ -73,9 +85,9 @@ clean_chromium_profile() {
   rm -f "${PROFILE}"/Singleton* 2>/dev/null || true
   local prefs="${PROFILE}/Default/Preferences"
   if [[ -f "$prefs" ]]; then
-    sed -i \
-      -e 's/"exited_cleanly":false/"exited_cleanly":true/g' \
-      -e 's/"exit_type":"Crashed"/"exit_type":"Normal"/g' \
+    sed -i -E \
+      -e 's/"exited_cleanly"[[:space:]]*:[[:space:]]*false/"exited_cleanly":true/g' \
+      -e 's/"exit_type"[[:space:]]*:[[:space:]]*"Crashed"/"exit_type":"Normal"/g' \
       "$prefs" 2>/dev/null || true
   fi
 }

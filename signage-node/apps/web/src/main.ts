@@ -12,6 +12,7 @@ import {
   WebStorageAdapter,
   WebDeviceInfoAdapter
 } from './adapters/web.ts';
+import { attemptVideoAutoplay } from './autoplay.ts';
 
 declare const __SIGNAGE_ALLOW_INSECURE__: string | undefined;
 
@@ -773,24 +774,7 @@ async function bootstrap() {
 
       const video = displayContent.querySelector('video') as HTMLVideoElement | null;
       if (video) {
-        video.volume = 0.8;
-        video.muted = false;
-        const playPromise = video.play();
-        if (playPromise !== undefined) {
-          playPromise
-            .then(() => {
-              if (audioBadge) audioBadge.style.display = 'none';
-            })
-            .catch((err) => {
-              if (err.name !== 'AbortError') {
-                video.muted = true;
-                video.play().catch(() => {});
-                if (!hasUserInteracted && audioBadge) {
-                  audioBadge.style.display = 'flex';
-                }
-              }
-            });
-        }
+        void attemptVideoAutoplay(video, audioBadge, hasUserInteracted);
       }
     });
 
