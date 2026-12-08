@@ -445,3 +445,39 @@ export async function migrateLegacyLocalStorageToHost(
 
   return migrated;
 }
+
+/**
+ * N1-6: Mengirim denyut `POST /__alive` ke host lokal tiap 10 detik agar `sd_notify WATCHDOG=1`
+ * tetap diperpanjang selama halaman renderer responsif. Mengembalikan fungsi `stop()`.
+ */
+export function startHostAliveHeartbeat(
+  options: HostAdapterOptions & { intervalMs?: number } = {}
+): () => void {
+  const meta = readHostShellMeta();
+  const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
+  const hostToken = options.hostToken ?? meta.hostToken;
+  const fetchFn = options.fetchFn ?? getDefaultFetch();
+  const intervalMs = options.intervalMs ?? 10_000;
+
+  let stopped = false;
+
+  const beat = () => {
+    if (stopped) return;
+    void fetchFn(`${baseUrl}/__alive`, {
+      method: 'POST',
+      headers: buildHostHeaders(hostToken, 'application/json'),
+      body: JSON.stringify({ ts: Date.now() })
+    }).catch(() => {});
+  };
+
+  beat();
+  const timer = setInterval(beat, intervalMs);
+  if (typeof (timer as any).unref === 'function') {
+    (timer as any).unref();
+  }
+
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}

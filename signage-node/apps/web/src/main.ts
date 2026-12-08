@@ -19,7 +19,8 @@ import {
   HostKeyStoreAdapter,
   HostStorageAdapter,
   HostDeviceInfoAdapter,
-  migrateLegacyLocalStorageToHost
+  migrateLegacyLocalStorageToHost,
+  startHostAliveHeartbeat
 } from './adapters/host.ts';
 import { attemptVideoAutoplay } from './autoplay.ts';
 
@@ -72,6 +73,8 @@ async function bootstrap() {
 
   if (hostShell.isHost) {
     await migrateLegacyLocalStorageToHost(storage);
+    // N1-6: Kirim POST /__alive tiap 10 detik ke host agar systemd WatchdogSec=60 tetap terjaga
+    startHostAliveHeartbeat({ hostToken: hostShell.hostToken, intervalMs: 10_000 });
   } else {
     console.warn(
       '[DEC-007] Berjalan dalam mode browser-only (WebKeyStoreAdapter/localStorage). Mode ini HANYA untuk pengembangan; produksi wajib memakai apps/host.'

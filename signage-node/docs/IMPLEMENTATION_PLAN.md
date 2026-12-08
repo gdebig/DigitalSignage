@@ -184,9 +184,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Tambahkan pula kasus SEC-T34 pada `test/security.test.ts`.
     4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-5`.
 
-- [ ] **N1-6 Watchdog & pemulihan bertingkat** (N-09; `apps/host`, `renderer.ts`, unit)
+- [x] **N1-6 Watchdog & pemulihan bertingkat** (N-09; `apps/host`, `renderer.ts`, unit)
   - Halaman mengirim `POST /__alive` tiap 10 dtk; host mengirim `sd_notify WATCHDOG=1` hanya bila denyut ≤ 60 dtk (unit `WatchdogSec=60`); `run/running.lock` + deteksi `unclean_shutdown` → verifikasi integritas aset bertahap di latar; skrip kiosk: 3× peramban gagal beruntun → `systemctl restart signage-node`; 5× → `systemctl reboot` (maks 1 reboot per 10 menit).
   - Selesai bila: membekukan halaman (`SIGSTOP` Chromium) → pulih otomatis ≤ 90 dtk; tidak ada loop reboot.
+  - **Rencana singkat N1-6 (2026-12-08):**
+    1. Tulis uji `apps/host/test/watchdog.test.ts` lebih dulu (TDD Red): (a) `POST /__alive` (dilindungi ND-10 `X-Signage-Host`) & `HostWatchdog`: mengirim `sd_notify('WATCHDOG=1')` hanya bila denyut ≤ 60 dtk, berhenti mengirim saat renderer membeku > 60 dtk (simulasi `SIGSTOP`), dan `startHostAliveHeartbeat()` dari `apps/web/src/adapters/host.ts` mengirim denyut berkala; (b) `run/running.lock` dibuat saat start (`0600`) & dihapus saat shutdown bersih; bila tertinggal (`unclean_shutdown: true`), host memverifikasi integritas aset media bertahap di latar dan menghapus berkas korup sambil mempertahankan berkas valid; (c) unit `deploy/linux/signage-node.service` mengaktifkan `WatchdogSec=60` dan lulus `systemd-analyze verify`; (d) uji eskalasi nyata `deploy/linux/signage-kiosk.sh` (3× crash → `systemctl restart signage-node`, 5× crash → `systemctl reboot` sekali, 5× crash berikutnya dalam < 10 menit → ditahan oleh `REBOOT_GUARD_SECONDS=600`, tanpa loop reboot).
+    2. Buat `apps/host/src/watchdog.ts` (`HostWatchdog` + `run/running.lock` + verifikasi integritas media bertahap di latar), tambahkan `POST /__alive`, laporan watchdog di `GET /__health`, & loop timer `WATCHDOG=1` (20 dtk) di `apps/host/src/server.ts` & `index.ts`.
+    3. Tambahkan `startHostAliveHeartbeat()` (10 dtk) pada `apps/web/src/adapters/host.ts`, panggil di `apps/web/src/main.ts` saat mode host, aktifkan `WatchdogSec=60` di `deploy/linux/signage-node.service`, dan dukung `SIGNAGE_RELAUNCH_SLEEP` (default `2`) di `deploy/linux/signage-kiosk.sh`.
+    4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-6`.
 
 - [ ] **N1-7 Telemetri nyata & antrean event persisten** (N-09; `telemetry.ts`, `apps/host/src/sysinfo.ts`)
   - `/__sysinfo`: `statfs`, CPU, memori, suhu (`/sys/class/thermal`), uptime. `error_count` nyata. Screenshot nyata (`POST /__screenshot` → host menangkap lewat `grim`/`import`/CDP) menggantikan kanvas palsu. Antrean event JSONL di `events/queue.jsonl` (maks 1000, FIFO, idempoten), dikirim ulang setelah koneksi pulih.

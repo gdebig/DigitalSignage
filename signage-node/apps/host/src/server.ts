@@ -12,6 +12,8 @@ import {
 } from './security.js';
 import { HostStateStore } from './storage.js';
 import { HostMediaStore, MediaStoreError } from './media.js';
+import { HostWatchdog } from './watchdog.js';
+import type { SdNotifyOptions } from './sd-notify.js';
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
 const HOST_VERSION = '1.0.0';
@@ -38,12 +40,18 @@ export interface HostServerOptions {
   stateDir: string;
   webDistDir?: string;
   hostToken?: string;
+  nowProvider?: () => number;
+  watchdogMaxSilenceMs?: number;
+  watchdogIntervalMs?: number;
+  sdNotifySender?: SdNotifyOptions['sender'];
+  sdNotifyEnv?: NodeJS.ProcessEnv;
 }
 
 export interface HostServerInstance {
   readonly server: Server;
   readonly store: HostStateStore;
   readonly mediaStore: HostMediaStore;
+  readonly watchdog: HostWatchdog;
   readonly hostToken: string;
   start: () => Promise<{ host: string; port: number }>;
   stop: () => Promise<void>;
@@ -107,6 +115,15 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
   const hostToken = options.hostToken || randomBytes(32).toString('hex');
   const store = new HostStateStore(options.stateDir);
   const mediaStore = new HostMediaStore(options.stateDir);
+  const watchdog = new HostWatchdog({
+    stateDir: options.stateDir,
+    maxSilenceMs: options.watchdogMaxSilenceMs,
+    nowProvider: options.nowProvider,
+    sdNotifyOptions: {
+      sender: options.sdNotifySender,
+      env: options.sdNotifyEnv
+    }
+  });
   const startedAt = Date.now();
 
   const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -138,7 +155,10 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
         ok: true,
         shell: 'host',
         version: HOST_VERSION,
-        uptime_s: Math.floor((Date.now() - startedAt) / 1000)
+        uptime_s: Math.floor((Date.now() - startedAt) / 1000),
+        renderer_alive: watchdog.isRendererAlive(),
+        last_alive_age_ms: watchdog.getLastAliveAgeMs(),
+        unclean_shutdown: watchdog.wasUncleanShutdown()
       });
       return;
     }
@@ -186,6 +206,14 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
       }
 
       try {
+        // N1-6: Denyut hidup renderer (`POST /__alive` tiap 10 dtk)
+        if (pathname === '/__alive' && method === 'POST') {
+          await readRequestBody(req).catch(() => '');
+          const ts = watchdog.recordAlive();
+          sendJson(res, 200, { ok: true, ts });
+          return;
+        }
+
         // N1-2: Endpoint manajemen media di host
         if (pathname === '/__media' && method === 'GET') {
           sendJson(res, 200, { assets: mediaStore.listCommitted() });
@@ -485,6 +513,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
     server,
     store,
     mediaStore,
+    watchdog,
     hostToken,
     start: () =>
       new Promise((resolveStart, rejectStart) => {
@@ -497,11 +526,17 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
             return;
           }
           boundPort = address.port;
+          const unclean = watchdog.acquireLock();
+          if (unclean) {
+            watchdog.startBackgroundIntegrityCheck(mediaStore);
+          }
+          watchdog.startTimer(options.watchdogIntervalMs);
           resolveStart({ host: address.address, port: address.port });
         });
       }),
     stop: () =>
       new Promise((resolveStop) => {
+        watchdog.releaseLock();
         if (!server.listening) {
           resolveStop();
           return;

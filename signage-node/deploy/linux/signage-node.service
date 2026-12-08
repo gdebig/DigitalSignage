@@ -5,7 +5,7 @@ After=local-fs.target network.target
 StartLimitIntervalSec=0
 
 [Service]
-# N1-1: apps/host menggunakan Type=notify (READY=1). WatchdogSec=60 akan diaktifkan pada N1-6 bersama /__alive.
+# N1-1 / N1-6: apps/host menggunakan Type=notify (READY=1) + WatchdogSec=60 (WATCHDOG=1 saat /__alive <= 60 dtk).
 Type=notify
 NotifyAccess=main
 User=signage
@@ -16,6 +16,7 @@ EnvironmentFile=-/etc/signage/node.env
 ExecStart=/usr/bin/node apps/host/dist/index.js --host 127.0.0.1 --port 5174
 Restart=always
 RestartSec=3
+WatchdogSec=60
 StateDirectory=signage
 StateDirectoryMode=0700
 UMask=0077
