@@ -20,6 +20,7 @@ import {
 } from './adapters/web.ts';
 import {
   detectHostShell,
+  HostNetAdapter,
   HostKeyStoreAdapter,
   HostStorageAdapter,
   HostDeviceInfoAdapter,
@@ -60,8 +61,11 @@ window.addEventListener('error', (event) => {
 });
 
 async function bootstrap() {
-  const net = new WebNetAdapter();
   const hostShell = await detectHostShell();
+  const hostNetAdapter = hostShell.isHost
+    ? new HostNetAdapter({ hostToken: hostShell.hostToken })
+    : null;
+  const net = hostNetAdapter ?? new WebNetAdapter();
 
   const keyStore = hostShell.isHost
     ? new HostKeyStoreAdapter({ hostToken: hostShell.hostToken })
@@ -88,6 +92,9 @@ async function bootstrap() {
 
   const savedConfigStr = await storage.getItem('player_config');
   let savedConfig: any = savedConfigStr ? JSON.parse(savedConfigStr) : null;
+  if (hostNetAdapter && savedConfig?.caFingerprint) {
+    hostNetAdapter.setCaFingerprint(savedConfig.caFingerprint);
+  }
 
   const setupOverlay = document.getElementById('setup-overlay')!;
   const displayContent = document.getElementById('display-content')!;
@@ -579,6 +586,9 @@ async function bootstrap() {
         }
 
         const { serverUrl, caFingerprint, nodeName, pin } = validation.value;
+        if (hostNetAdapter && caFingerprint) {
+          hostNetAdapter.setCaFingerprint(caFingerprint);
+        }
 
         stopActivePlayer();
         btnStartSetup.textContent = 'Menghubungkan ke server...';
@@ -765,6 +775,9 @@ async function bootstrap() {
     if (!provisioning || provisioning.server_urls.length === 0) {
       renderOverlay();
       return;
+    }
+    if (hostNetAdapter && provisioning.ca_fingerprint) {
+      hostNetAdapter.setCaFingerprint(provisioning.ca_fingerprint);
     }
 
     const result = await runFirstBootProvisioning({

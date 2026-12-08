@@ -220,9 +220,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Perbarui `deploy/linux/install-autostart.sh` untuk memasang `signage-maintenance`, menambahkan langkah verifikasi seluruh jalur tulis di `/var/lib/signage`, serta menjaga `--overlay` sebagai langkah terakhir sesudah `--data-partition`.
     4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-9`.
 
-- [ ] **N1-10 Gateway jaringan & TLS pinning** (N1-10, DEC-004/AGENTS #5; `apps/host/src/net.ts`)
+- [x] **N1-10 Gateway jaringan & TLS pinning** (N1-10, DEC-004/AGENTS #5; `apps/host/src/net.ts`)
   - `Net` adaptor via host: `/__net/*` (REST proksi bertanda tangan oleh host, WS lewat host) dengan verifikator rantai yang hanya menerima CA ber-SHA-256 = `ca_fingerprint`. Halaman tidak lagi memanggil server langsung (CSP `connect-src 'self'`).
   - Selesai bila: koneksi ke server dengan CA berbeda ditolak; uji penerimaan tetap hijau; kunci tidak pernah keluar dari host. *(Dapat digeser ke akhir Fase 1; catat penyimpangan AGENTS #5 di DECISIONS sampai selesai.)*
+  - **Rencana singkat N1-10 (2026-12-08):**
+    1. Tambahkan `ws` (`^8.23.0`) & `@types/ws` (`^8.18.2`) ke `apps/host/package.json` secara offline (`pnpm install --offline`).
+    2. Tulis uji `apps/host/test/net-gateway.test.ts` & tambahkan `SEC-T35` ke `test/security.test.ts` lebih dulu (TDD Red): (a) buat 2 Root CA nyata (`CA-A`, `CA-B`) + sertifikat server TLS ber-SAN `IP:127.0.0.1, DNS:localhost` serta sertifikat SAN salah; (b) verifikasi `POST /__net/fetch` & `HostNetAdapter.fetch()` menerima server `CA-A` bila dipin ke `SHA256(CA-A)` dan MENOLAK server `CA-B` (CA berbeda) serta server ber-SAN salah (SEC-T35); (c) verifikasi `GET /__net/ws` (WebSocket upgrade) & `HostNetAdapter.createWebSocket()` meneruskan pesan + subprotocol `signage.v1` ke `WSS CA-A` dan MENOLAK `WSS CA-B`; (d) verifikasi `GET /` menyertakan header `Content-Security-Policy` dengan `connect-src 'self'` dan kunci privat tetap eksklusif di host.
+    3. Buat `apps/host/src/net.ts` (`verifyPinnedTlsChain`, `createPinnedHttpsAgent`, `proxyHostFetch`, `attachHostWsProxy`), integrasikan `/__net/fetch`, `/__net/ws`, dan header CSP `connect-src 'self'` pada `apps/host/src/server.ts`, tambahkan `HostNetAdapter` di `apps/web/src/adapters/host.ts`, dan aktifkan `HostNetAdapter` di `apps/web/src/main.ts` pada mode host.
+    4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-10`.
 
 **Gerbang Fase 1:** K-1..K-10 lulus pada profil A dan B; `reports/fase1-A.md`, `reports/fase1-B.md` terisi.
 

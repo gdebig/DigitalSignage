@@ -1,6 +1,7 @@
 import type {
   DeviceInfoAdapter,
   KeyStoreAdapter,
+  NetAdapter,
   ProvisioningPayload,
   StorageAdapter
 } from '@signage/player-core';
@@ -592,6 +593,126 @@ export function startHostAliveHeartbeat(
     stopped = true;
     clearInterval(timer);
   };
+}
+
+/**
+ * N1-10 / DEC-004 / AGENTS #5 / SEC-T35:
+ * Adaptor jaringan yang mengarahkan seluruh REST & WebSocket melalui gateway host lokal
+ * (`/__net/fetch` & `/__net/ws`) dengan verifikasi TLS pinned CA (`ca_fingerprint`),
+ * sehingga halaman renderer bekerja penuh di bawah CSP `connect-src 'self'`.
+ */
+export class HostNetAdapter implements NetAdapter {
+  private readonly baseUrl: string;
+  private readonly hostToken: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly webSocketCtor?: new (url: string, protocols?: string | string[]) => any;
+  private caFingerprint: string;
+
+  constructor(
+    options: HostAdapterOptions & {
+      caFingerprint?: string;
+      webSocketCtor?: new (url: string, protocols?: string | string[]) => any;
+    } = {}
+  ) {
+    const meta = readHostShellMeta();
+    this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
+    this.hostToken = options.hostToken ?? meta.hostToken;
+    this.fetchFn = options.fetchFn ?? getDefaultFetch();
+    this.caFingerprint = options.caFingerprint ?? '';
+    this.webSocketCtor = options.webSocketCtor;
+  }
+
+  setCaFingerprint(fp: string): void {
+    this.caFingerprint = String(fp || '').trim();
+  }
+
+  async fetch(url: string, init?: RequestInit) {
+    const method = (init?.method || 'GET').toUpperCase();
+    const proxyHeaders: Record<string, string> = {
+      ...buildHostHeaders(this.hostToken),
+      'X-Signage-Target-Url': url,
+      'X-Signage-Target-Method': method
+    };
+
+    const normalizedHeaders: Record<string, string> = {};
+    if (init?.headers) {
+      if (init.headers instanceof Headers) {
+        init.headers.forEach((v, k) => {
+          normalizedHeaders[k] = v;
+        });
+      } else if (Array.isArray(init.headers)) {
+        for (const [k, v] of init.headers) {
+          normalizedHeaders[k] = v;
+        }
+      } else {
+        for (const [k, v] of Object.entries(init.headers)) {
+          if (v !== undefined) normalizedHeaders[k] = String(v);
+        }
+      }
+    }
+
+    if (Object.keys(normalizedHeaders).length > 0) {
+      proxyHeaders['X-Signage-Target-Headers'] = JSON.stringify(normalizedHeaders);
+    }
+    if (this.caFingerprint) {
+      proxyHeaders['X-Signage-Ca-Fingerprint'] = this.caFingerprint;
+    }
+
+    const res = await this.fetchFn(`${this.baseUrl}/__net/fetch`, {
+      method: 'POST',
+      headers: proxyHeaders,
+      body: method === 'GET' || method === 'HEAD' ? undefined : ((init?.body ?? undefined) as any)
+    });
+
+    if (res.headers.get('x-signage-proxy-error') === '1') {
+      let errMsg = `Host net proxy error (HTTP ${res.status})`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.error) errMsg = String(errBody.error);
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(errMsg);
+    }
+
+    const headersMap: Record<string, string> = {};
+    res.headers.forEach((val, key) => {
+      headersMap[key.toLowerCase()] = val;
+    });
+
+    return {
+      ok: res.ok,
+      status: res.status,
+      headers: headersMap,
+      json: () => res.json(),
+      text: () => res.text(),
+      arrayBuffer: () => res.arrayBuffer()
+    };
+  }
+
+  createWebSocket(url: string, protocols?: string | string[]) {
+    const originBase =
+      this.baseUrl ||
+      (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://127.0.0.1:5174');
+    const wsOrigin = originBase.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+    const params = new URLSearchParams({
+      target: url,
+      token: this.hostToken
+    });
+    if (this.caFingerprint) {
+      params.set('ca_fingerprint', this.caFingerprint);
+    }
+    const proxyWsUrl = `${wsOrigin}/__net/ws?${params.toString()}`;
+    const WsCtor =
+      this.webSocketCtor ??
+      (typeof window !== 'undefined' && typeof window.WebSocket === 'function'
+        ? window.WebSocket
+        : (globalThis as any).WebSocket);
+    if (!WsCtor) {
+      throw new Error('WebSocket constructor tidak tersedia');
+    }
+    return protocols ? new WsCtor(proxyWsUrl, protocols) : new WsCtor(proxyWsUrl);
+  }
 }
 
 /**

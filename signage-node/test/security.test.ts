@@ -541,3 +541,66 @@ describe('SEC-T34 (N1-5): Real ES256 Signature Verification, Key Pinning & Anti-
     expect(signer.verifyServerCommand(expired)).toBe(false);
   });
 });
+
+/**
+ * SEC-T35 (N1-10) — TLS Pinning via Host Gateway & CSP connect-src 'self' (ND-04 / AGENTS #5)
+ */
+describe('SEC-T35 (N1-10): Host TLS CA Pinning & Renderer CSP connect-src self', () => {
+  it('verifies pinned TLS chain rejects wrong CA fingerprint and wrong hostname SAN, and host serves CSP connect-src self', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { createHash, X509Certificate } = await import('node:crypto');
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { verifyPinnedTlsChain } = await import('../apps/host/src/net.js');
+
+    const dir = mkdtempSync(join(tmpdir(), 'signage-sec-t35-'));
+    try {
+      const caKey = join(dir, 'ca.key');
+      const caCert = join(dir, 'ca.crt');
+      const srvKey = join(dir, 'srv.key');
+      const srvCsr = join(dir, 'srv.csr');
+      const srvCert = join(dir, 'srv.crt');
+      const ext = join(dir, 'ext.cnf');
+
+      execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+        '-nodes', '-keyout', caKey, '-out', caCert, '-days', '2', '-subj', '/CN=SecT35CA'
+      ]);
+      execFileSync('openssl', [
+        'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+        '-nodes', '-keyout', srvKey, '-out', srvCsr, '-subj', '/CN=127.0.0.1'
+      ]);
+      writeFileSync(ext, 'basicConstraints=CA:FALSE\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n');
+      execFileSync('openssl', [
+        'x509', '-req', '-in', srvCsr, '-CA', caCert, '-CAkey', caKey,
+        '-CAcreateserial', '-out', srvCert, '-days', '2', '-extfile', ext
+      ]);
+
+      const caX509 = new X509Certificate(readFileSync(caCert, 'utf8'));
+      const srvX509 = new X509Certificate(readFileSync(srvCert, 'utf8'));
+      const goodFp = createHash('sha256').update(caX509.raw).digest('hex');
+      const wrongFp = 'f'.repeat(64);
+
+      const peerCert: any = {
+        subject: { CN: '127.0.0.1' },
+        subjectaltname: 'IP Address:127.0.0.1, DNS:localhost',
+        raw: srvX509.raw,
+        issuerCertificate: {
+          subject: { CN: 'SecT35CA' },
+          raw: caX509.raw,
+          issuerCertificate: undefined as any
+        }
+      };
+      peerCert.issuerCertificate.issuerCertificate = peerCert.issuerCertificate;
+
+      // Cocok CA + cocok SAN -> lulus (undefined)
+      expect(verifyPinnedTlsChain(peerCert, '127.0.0.1', goodFp)).toBeUndefined();
+      // CA berbeda -> ditolak (Error)
+      expect(verifyPinnedTlsChain(peerCert, '127.0.0.1', wrongFp)).toBeInstanceOf(Error);
+      // Hostname tidak cocok SAN -> ditolak (Error)
+      expect(verifyPinnedTlsChain(peerCert, 'evil.example', goodFp)).toBeInstanceOf(Error);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

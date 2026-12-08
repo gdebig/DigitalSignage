@@ -16,7 +16,11 @@ import { HostWatchdog } from './watchdog.js';
 import { HostEventQueue } from './event-queue.js';
 import { captureHostScreenshot, readSystemInfo } from './sysinfo.js';
 import { loadProvisioningConfig } from './provisioning.js';
+import { attachHostWsProxy, handleHostNetFetch } from './net.js';
 import type { SdNotifyOptions } from './sd-notify.js';
+
+const HOST_INDEX_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
 const HOST_VERSION = '1.0.0';
@@ -53,6 +57,8 @@ export interface HostServerOptions {
   bootConfigPath?: string;
   mdnsDiscoverer?: () => Promise<string[]>;
   allowInsecureProvisioning?: boolean;
+  caFingerprint?: string;
+  allowInsecureNetProxy?: boolean;
 }
 
 export interface HostServerInstance {
@@ -221,6 +227,15 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
           await readRequestBody(req).catch(() => '');
           const ts = watchdog.recordAlive();
           sendJson(res, 200, { ok: true, ts });
+          return;
+        }
+
+        // N1-10: Gateway jaringan proksi REST melalui host dengan verifikasi TLS pinned CA (`/__net/fetch`)
+        if (pathname === '/__net/fetch' && method === 'POST') {
+          await handleHostNetFetch(req, res, store, {
+            caFingerprint: options.caFingerprint,
+            allowInsecureNetProxy: options.allowInsecureNetProxy
+          });
           return;
         }
 
@@ -560,6 +575,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
       res.writeHead(200, {
         'Content-Type': mime,
         'Cache-Control': 'no-store',
+        'Content-Security-Policy': HOST_INDEX_CSP,
         'Content-Length': buf.length
       });
       res.end(method === 'HEAD' ? undefined : buf);
@@ -581,6 +597,12 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
         sendJson(res, 500, { error: err?.message || 'Internal host error' });
       }
     });
+  });
+
+  // N1-10: Pasang proksi WebSocket loopback `/__net/ws` dengan TLS pinning
+  const wsProxy = attachHostWsProxy(server, store, hostToken, () => boundPort, {
+    caFingerprint: options.caFingerprint,
+    allowInsecureNetProxy: options.allowInsecureNetProxy
   });
 
   return {
@@ -612,6 +634,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
     stop: () =>
       new Promise((resolveStop) => {
         watchdog.releaseLock();
+        wsProxy.close();
         if (!server.listening) {
           resolveStop();
           return;

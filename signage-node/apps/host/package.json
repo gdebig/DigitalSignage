@@ -8,10 +8,12 @@
     "start": "node dist/index.js --host 127.0.0.1 --port 5174"
   },
   "dependencies": {
-    "@signage/protocol": "workspace:*"
+    "@signage/protocol": "workspace:*",
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@types/node": "^22.13.4",
+    "@types/ws": "^8.18.2",
     "typescript": "^5.7.3"
   }
 }
