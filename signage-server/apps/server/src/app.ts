@@ -20,7 +20,7 @@ import { PairingService } from './pairing/service.js';
 import { ManifestService } from './manifest/service.js';
 import { RealtimeService } from './realtime/service.js';
 import { MediaService } from './media/service.js';
-import { UpdatesService } from './updates/service.js';
+import { UpdatesService, ReleaseServiceError } from './updates/service.js';
 import { OpsService } from './ops/service.js';
 import { createDeviceAuthMiddleware } from './device-auth/middleware.js';
 import {
@@ -90,7 +90,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
   const realtimeService = new RealtimeService(db, keyService, manifestService);
   const mediaService = new MediaService(db, config.STORAGE_DIR);
-  const updatesService = new UpdatesService(config.RELEASE_SIGNING_KEY);
+  const updatesService = new UpdatesService(config.RELEASE_SIGNING_KEY, config.STORAGE_DIR);
   const opsService = new OpsService(db);
 
   const ensureInitialAdmin = async () => {
@@ -340,18 +340,90 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   });
   app.get('/metrics', async () => await opsService.getMetrics());
 
-  // 2. Tauri Updates Feed (SV-18 / SK0-6: dinonaktifkan -> 204 No Content hingga SK2-1 minisign luring)
+  // 2. Updates Feed (SV-18 / SK0-6 / S2-2: 204 No Content bila belum ada rilis terverifikasi;
+  //    melayani metadata bertanda tangan Ed25519 per kanal stable/canary & artefak terverifikasi SHA-256)
   app.get('/updates/:platform/latest', async (req, reply) => {
     const { platform } = req.params as { platform: string };
-    const update = updatesService.getLatestUpdate(platform);
+    const { channel } = req.query as { channel?: string };
+    const update = updatesService.getLatestUpdate(platform, channel || 'stable');
     if (!update) {
       return reply.status(204).send();
     }
     return update;
   });
 
-  app.get('/updates/*', async (_req, reply) => {
+  app.get('/updates/*', async (req, reply) => {
+    const wildcard = String((req.params as any)['*'] || '');
+    if (wildcard.startsWith('binaries/')) {
+      const filename = wildcard.slice('binaries/'.length);
+      const artifact = updatesService.getVerifiedArtifact(filename);
+      if (artifact) {
+        reply
+          .header('Content-Type', 'application/octet-stream')
+          .header('X-Release-Sha256', artifact.sha256)
+          .header('Content-Length', artifact.size);
+        return reply.send(createReadStream(artifact.filePath));
+      }
+    }
     return reply.status(204).send();
+  });
+
+  // S2-2: Admin Release Feed & Rollback Management
+  app.get('/api/v1/releases', async () => {
+    return {
+      release_public_key_pem: updatesService.getReleasePublicKeyPem(),
+      releases: updatesService.listReleases()
+    };
+  });
+
+  app.post('/api/v1/releases', async (req, reply) => {
+    const user = await getSessionUser(req);
+    const body = (req.body || {}) as any;
+    try {
+      const created = updatesService.publishRelease(body);
+      if (user) {
+        await db.saveAudit({
+          id: randomUUID(),
+          user_id: user.id,
+          action: 'release.publish',
+          target_type: 'release',
+          target_id: `${created.platform}:${created.channel}:${created.version}`,
+          details: { sha256: created.sha256, size: created.size },
+          ts: Date.now()
+        });
+      }
+      return reply.status(201).send(created);
+    } catch (err: any) {
+      if (err instanceof ReleaseServiceError) {
+        return reply.status(err.statusCode).send({ error: err.message, code: err.code });
+      }
+      return reply.status(400).send({ error: err?.message || 'Gagal menerbitkan rilis' });
+    }
+  });
+
+  app.delete('/api/v1/releases/:platform/:channel/:version', async (req, reply) => {
+    const user = await getSessionUser(req);
+    const { platform, channel, version } = req.params as {
+      platform: string;
+      channel: string;
+      version: string;
+    };
+    const deleted = updatesService.deleteRelease(platform, channel, version);
+    if (!deleted) {
+      return reply.status(404).send({ error: 'Rilis tidak ditemukan' });
+    }
+    if (user) {
+      await db.saveAudit({
+        id: randomUUID(),
+        user_id: user.id,
+        action: 'release.rollback_delete',
+        target_type: 'release',
+        target_id: `${platform}:${channel}:${version}`,
+        details: {},
+        ts: Date.now()
+      });
+    }
+    return { ok: true, latest: updatesService.getLatestUpdate(platform, channel) };
   });
 
   // Helper to get authenticated session user
