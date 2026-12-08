@@ -26,6 +26,7 @@ COPY --from=builder /app/packages/protocol/package.json ./packages/protocol/pack
 COPY --from=builder /app/packages/engine/dist ./packages/engine/dist
 COPY --from=builder /app/packages/engine/package.json ./packages/engine/package.json
 COPY --from=builder /app/apps/server/dist ./apps/server/dist
+COPY --from=builder /app/apps/server/src/db/migrations ./apps/server/src/db/migrations
 COPY --from=builder /app/apps/server/package.json ./apps/server/package.json
 COPY --from=builder /app/apps/cms/dist ./apps/cms/dist
 COPY --from=builder /app/node_modules ./node_modules

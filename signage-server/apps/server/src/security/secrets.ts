@@ -112,6 +112,26 @@ export function validateProductionSecrets(config: Config): void {
     );
   }
 
+  // 4. DATABASE_URL (S1-6): bila diatur di produksi, tolak sandi bawaan/placeholder
+  if (config.DATABASE_URL && config.DATABASE_URL.trim()) {
+    try {
+      const parsedDb = new URL(config.DATABASE_URL.trim());
+      const dbPass = decodeURIComponent(parsedDb.password || '').trim().toLowerCase();
+      if (
+        !dbPass ||
+        dbPass === 'signage_secret_pwd' ||
+        dbPass === 'postgres' ||
+        dbPass === 'password' ||
+        dbPass === 'changeme' ||
+        dbPass.includes('change-this')
+      ) {
+        errors.push('DATABASE_URL pada produksi tidak boleh memakai sandi bawaan/lemah (mis. signage_secret_pwd)');
+      }
+    } catch {
+      errors.push('DATABASE_URL pada produksi tidak valid');
+    }
+  }
+
   if (errors.length > 0) {
     throw new Error(
       `[SV-14] Boot produksi ditolak karena konfigurasi rahasia tidak aman:\n- ${errors.join('\n- ')}`

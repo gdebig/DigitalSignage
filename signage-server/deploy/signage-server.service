@@ -1,0 +1,28 @@
+[Unit]
+Description=Digital Signage Server (API & Realtime)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=signage
+Group=signage
+WorkingDirectory=/opt/signage-server
+EnvironmentFile=/etc/signage/server.env
+ExecStart=/usr/bin/node /opt/signage-server/apps/server/dist/index.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+# Hardening systemd (SV-15 / S1-6)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/signage-server
+
+[Install]
+WantedBy=multi-user.target

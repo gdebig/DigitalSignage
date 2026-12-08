@@ -29,11 +29,14 @@ services:
       PORT: 3000
       HOST: 0.0.0.0
       NODE_ENV: production
-      DATABASE_URL: postgres://signage:signage_secret_pwd@db:5432/signagedb
+      DATABASE_URL: postgres://${POSTGRES_USER:-signage}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diatur di .env}@db:5432/${POSTGRES_DB:-signagedb}
       STORAGE_DIR: /app/data
-      COOKIE_SECRET: ${COOKIE_SECRET}
-      ROOT_CA_FINGERPRINT: ${ROOT_CA_FINGERPRINT}
-      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-Admin123456!}
+      TRUST_PROXY: ${TRUST_PROXY:-172.16.0.0/12}
+      CMS_ORIGIN: ${CMS_ORIGIN:-}
+      COOKIE_SECRET: ${COOKIE_SECRET:?COOKIE_SECRET wajib diatur di .env}
+      ROOT_CA_FINGERPRINT: ${ROOT_CA_FINGERPRINT:?ROOT_CA_FINGERPRINT wajib diatur di .env}
+      ADMIN_INITIAL_USERNAME: ${ADMIN_INITIAL_USERNAME:-admin}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:?ADMIN_INITIAL_PASSWORD wajib diatur di .env}
     volumes:
       - storage_data:/app/data
       - storage_media:/app/data/media
@@ -55,7 +58,8 @@ services:
     restart: unless-stopped
     command: ["node", "dist/worker.js"]
     environment:
-      DATABASE_URL: postgres://signage:signage_secret_pwd@db:5432/signagedb
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-signage}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diatur di .env}@db:5432/${POSTGRES_DB:-signagedb}
       STORAGE_DIR: /app/data
     volumes:
       - storage_data:/app/data
@@ -71,16 +75,16 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: signage
-      POSTGRES_PASSWORD: signage_secret_pwd
-      POSTGRES_DB: signagedb
+      POSTGRES_USER: ${POSTGRES_USER:-signage}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diatur di .env}
+      POSTGRES_DB: ${POSTGRES_DB:-signagedb}
     volumes:
       - db_data:/var/lib/postgresql/data
       - ../apps/server/src/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
     networks:
       - core
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U signage -d signagedb"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-signage} -d ${POSTGRES_DB:-signagedb}"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -98,5 +102,4 @@ volumes:
   caddy_config:
   db_data:
   storage_data:
-  storage_media:
   storage_media:
