@@ -101,9 +101,13 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     2. Buat `deploy/linux/signage-node.service`, `deploy/linux/signage-kiosk.sh`, `deploy/linux/signage-kiosk.desktop`, `deploy/linux/node.env.example`, `deploy/linux/fallback.html`, dan `deploy/linux/install-autostart.sh` (`chmod +x` untuk skrip).
     3. Jalankan `systemd-analyze verify`, `bash -n`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `[x]`, dan commit `N0-5`. *(Catatan: uji fisik T-01..T-04 pada perangkat target dicatat sebagai prasyarat lapangan di `OPEN_QUESTIONS.md` / `reports/fase0.md`.)*
 
-- [ ] **N0-6 Build produksi & peluncuran** (N-01; `package.json`, `apps/web/vite.config.ts`)
+- [x] **N0-6 Build produksi & peluncuran** (N-01; `package.json`, `apps/web/vite.config.ts`)
   - Skrip `build:web` dan `start:prod` yang melayani `dist` pada `127.0.0.1:5174` (sementara memakai `vite preview --host 127.0.0.1`; digantikan host di N1-1). Proksi `/api` dan `/ws` membaca `SERVER_URL` dari lingkungan, bukan `localhost:3000` yang di-hardcode.
   - Selesai bila: `ss -ltnp` hanya menampilkan 127.0.0.1; unit `ExecStart` memakai `start:prod`; layar tayang setelah `systemctl reboot`.
+  - **Rencana singkat N0-6 (2026-12-08):**
+    1. Tulis uji `test/prod-build.test.ts` lebih dulu (TDD Red): (a) verifikasi skrip `build:web` dan `start:prod` di `package.json` serta `ExecStart=/usr/bin/pnpm start:prod` di `deploy/linux/signage-node.service`; (b) uji unit `resolveProxyTargets()` & factory `vite.config.ts` membaca `SERVER_URL` dari env (HTTPS→WSS, HTTP→WS, strip trailing slash, tanpa hardcode `localhost:3000`); (c) uji live proses `vite preview --host 127.0.0.1 --port <port>` dengan `SERVER_URL` menunjuk ke `server-sim` nyata, memverifikasi `GET /` (200), proksi `/api/v1/player/register` & `/healthz`, serta cek `ss -ltn` hanya mengikat `127.0.0.1`.
+    2. Tambahkan skrip `build:web` pada `signage-node/package.json` dan perbarui `apps/web/vite.config.ts` dengan `resolveProxyTargets(env)` yang membaca `SERVER_URL` untuk proksi `/api`, `/ws`, dan `/healthz` pada `server` maupun `preview` (tetap ketat pada `127.0.0.1:5174`).
+    3. Jalankan `pnpm build:web`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `[x]`, dan commit `N0-6`.
 
 - [ ] **N0-7 Autoplay & Chromium** (`signage-kiosk.sh`, `main.ts`)
   - Flag: `--kiosk --noerrdialogs --disable-infobars --no-first-run --disable-session-crashed-bubble --autoplay-policy=no-user-gesture-required --check-for-update-interval=31536000 --password-store=basic --user-data-dir=/var/lib/signage/chromium-profile`; pembersih `Singleton*` dan `exit_type` tiap iterasi gelung; tunggu `GET /` lokal ≤ 120 dtk. Pertahankan cadangan video bisu + lencana.

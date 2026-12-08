@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "pnpm --filter @signage/web dev",
+    "build:web": "pnpm --filter @signage/protocol build && pnpm --filter @signage/engine build && pnpm --filter @signage/player-core build && pnpm --filter @signage/web build",
     "start:prod": "pnpm --filter @signage/web preview --host 127.0.0.1 --port 5174",
     "stop": "pkill -f 'vite --port 5174' 2>/dev/null || pkill -f 'apps/web' 2>/dev/null || true",
     "build:sim": "pnpm --filter @signage/protocol build && pnpm --filter @signage/server-sim build",
