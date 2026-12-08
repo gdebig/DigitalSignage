@@ -137,11 +137,16 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
 
 ## Fase 1 — node-host: identitas dan aset di sistem berkas, verifikasi nyata
 
-- [ ] **N1-1 Kerangka `apps/host`** (DEC-004/005/007)
+- [x] **N1-1 Kerangka `apps/host`** (DEC-004/005/007)
   - Paket baru `apps/host` (TS, Node 22, ESM). Pasang `listen('127.0.0.1', 5174)` saja. Sajikan `apps/web/dist`. Endpoint `/__health`, `/__state/identity` (GET/PUT atomik + `.bak`), `/__state/kv`, `/__state/pubkey`, `POST /__sign` (ECDSA P-256 IEEE P1363, kunci dibuat saat pertama dipakai, `0600`). Tolak permintaan dengan `Host`/`Origin` selain loopback. `Type=notify` (`sd_notify READY=1`).
   - `adapters/host.ts`: `HostKeyStoreAdapter`, `HostStorageAdapter` (bagian state), `HostDeviceInfoAdapter`. `main.ts` memilih adaptor dari `window.__SIGNAGE_SHELL__ === 'host'` (deteksi `GET /__health`).
   - Migrasi: bila `localStorage` berisi identitas lama dan host kosong → unggah ke host sekali, lalu hapus dari `localStorage`.
   - Selesai bila: identitas bertahan setelah profil Chromium dihapus (T-26); `ss -ltnp` hanya loopback (T-27); tidak ada kunci privat di `localStorage`.
+  - **Rencana singkat N1-1 (2026-12-08):**
+    1. Tulis uji `apps/host/test/host.test.ts` lebih dulu (TDD Red): (a) T-26 persistensi identitas & kunci ECDSA P-256 (`0700`/`0600`, `.bak` recovery) melewati restart host dan reset `localStorage` (simulasi hapus profil Chromium), plus verifikasi tanda tangan IEEE P1363 dari `POST /__sign`; (b) T-27 pengikatan ketat `127.0.0.1` (tolak `0.0.0.0`/IP non-loopback); (c) ND-10/SEC-T36/SEC-T37 penolakan `Host` asing (DNS rebinding), `Origin` asing, `Sec-Fetch-Site: cross-site`, token `X-Signage-Host` hilang/salah, dan nol header CORS; (d) penyajian `apps/web/dist` (`/`, `/fallback`) dengan injeksi `<meta name="signage-shell">` & `<meta name="signage-host-token">`; (e) `sd_notify('READY=1')`; (f) adaptor `HostKeyStoreAdapter`/`HostStorageAdapter`/`HostDeviceInfoAdapter` & migrasi satu kali `localStorage` → host yang menghapus `player_config` dan `device_key_pair_jwk` dari `localStorage` (SEC-T33).
+    2. Buat paket baru `apps/host` (`package.json`, `tsconfig.json`, `src/security.ts`, `src/storage.ts`, `src/sd-notify.ts`, `src/server.ts`, `src/index.ts`), daftarkan di `signage-node/package.json` & `scripts/lint.mjs`, dan perbarui `deploy/linux/signage-node.service` ke `Type=notify` + `apps/host/dist/index.js`.
+    3. Buat `apps/web/src/adapters/host.ts` dan perbarui `apps/web/src/main.ts` agar otomatis mendeteksi host shell (`<meta name="signage-shell">` / `window.__SIGNAGE_SHELL__` / `GET /__health`), memilih adaptor host, dan menjalankan migrasi satu kali dari `localStorage`.
+    4. Jalankan `pnpm install` (workspace link `@signage/host`), `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-1`.
 
 - [ ] **N1-2 Penyimpanan media di host** (N-04; `apps/host/src/media.ts`)
   - `PUT /__media/<sha>.part?offset=N` (menolak offset tidak berurutan), `POST /__media/<sha>/commit {size, sha256}` (host menghitung SHA-256 saat commit, `fsync`, `rename` ke `media/<sha>`, `fsync` direktori), `GET /__media/<sha>` dengan `Range`, `GET /__media` (daftar), `DELETE /__media/<sha>`, `GET /__media/<sha>/offset`. Hanya berkas yang lolos commit yang dapat disajikan.

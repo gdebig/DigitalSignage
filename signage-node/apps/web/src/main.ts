@@ -14,6 +14,13 @@ import {
   WebStorageAdapter,
   WebDeviceInfoAdapter
 } from './adapters/web.ts';
+import {
+  detectHostShell,
+  HostKeyStoreAdapter,
+  HostStorageAdapter,
+  HostDeviceInfoAdapter,
+  migrateLegacyLocalStorageToHost
+} from './adapters/host.ts';
 import { attemptVideoAutoplay } from './autoplay.ts';
 
 declare const __SIGNAGE_ALLOW_INSECURE__: string | undefined;
@@ -48,10 +55,28 @@ window.addEventListener('error', (event) => {
 
 async function bootstrap() {
   const net = new WebNetAdapter();
-  const keyStore = new WebKeyStoreAdapter();
+  const hostShell = await detectHostShell();
+
+  const keyStore = hostShell.isHost
+    ? new HostKeyStoreAdapter({ hostToken: hostShell.hostToken })
+    : new WebKeyStoreAdapter();
   await keyStore.init();
-  const storage = new WebStorageAdapter();
-  const deviceInfo = new WebDeviceInfoAdapter();
+
+  const storage = hostShell.isHost
+    ? new HostStorageAdapter({ hostToken: hostShell.hostToken })
+    : new WebStorageAdapter();
+
+  const deviceInfo = hostShell.isHost
+    ? new HostDeviceInfoAdapter()
+    : new WebDeviceInfoAdapter();
+
+  if (hostShell.isHost) {
+    await migrateLegacyLocalStorageToHost(storage);
+  } else {
+    console.warn(
+      '[DEC-007] Berjalan dalam mode browser-only (WebKeyStoreAdapter/localStorage). Mode ini HANYA untuk pengembangan; produksi wajib memakai apps/host.'
+    );
+  }
 
   const savedConfigStr = await storage.getItem('player_config');
   let savedConfig: any = savedConfigStr ? JSON.parse(savedConfigStr) : null;

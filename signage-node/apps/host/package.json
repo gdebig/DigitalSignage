@@ -1,0 +1,17 @@
+{
+  "name": "@signage/host",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -b --force",
+    "start": "node dist/index.js --host 127.0.0.1 --port 5174"
+  },
+  "dependencies": {
+    "@signage/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3"
+  }
+}

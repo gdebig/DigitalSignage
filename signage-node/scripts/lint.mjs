@@ -7,7 +7,7 @@ import { join, extname } from 'node:path';
  * Note: ESLint 9 flat config adoption is tracked in docs/OPEN_QUESTIONS.md (Q-06).
  */
 const ROOT = process.cwd();
-const TARGET_DIRS = ['packages/protocol/src', 'packages/engine/src', 'packages/player-core/src', 'apps/web/src', 'tools/server-sim/src'];
+const TARGET_DIRS = ['packages/protocol/src', 'packages/engine/src', 'packages/player-core/src', 'apps/web/src', 'apps/host/src', 'tools/server-sim/src'];
 const ERRORS = [];
 
 function walk(dir) {

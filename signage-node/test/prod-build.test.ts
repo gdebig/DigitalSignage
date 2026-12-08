@@ -62,7 +62,8 @@ describe('N0-6 — Production Web Build, Loopback Preview & Env-Driven Proxy', (
     expect(pkg.scripts['start:prod']).toContain('5174');
 
     const unit = readFileSync(SERVICE_PATH, 'utf8');
-    expect(unit).toContain('ExecStart=/usr/bin/pnpm start:prod');
+    expect(unit).toContain('Type=notify');
+    expect(unit).toContain('ExecStart=/usr/bin/node apps/host/dist/index.js --host 127.0.0.1 --port 5174');
   });
 
   it('resolves /api and /ws proxy targets dynamically from SERVER_URL env without hardcoding localhost:3000', () => {

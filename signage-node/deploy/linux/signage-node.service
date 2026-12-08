@@ -5,19 +5,20 @@ After=local-fs.target network.target
 StartLimitIntervalSec=0
 
 [Service]
-# Sebelum N1-1/N1-6 (apps/host + sd_notify) selesai: Type=simple, tanpa WatchdogSec, ExecStart=/usr/bin/pnpm start:prod
-# Setelah N1-1/N1-6: ganti menjadi Type=notify, NotifyAccess=main, WatchdogSec=60, ExecStart=/usr/bin/node apps/host/dist/index.js
-Type=simple
+# N1-1: apps/host menggunakan Type=notify (READY=1). WatchdogSec=60 akan diaktifkan pada N1-6 bersama /__alive.
+Type=notify
+NotifyAccess=main
 User=signage
 Group=signage
 WorkingDirectory=/opt/signage/signage-node
 Environment=NODE_ENV=production
 EnvironmentFile=-/etc/signage/node.env
-ExecStart=/usr/bin/pnpm start:prod
+ExecStart=/usr/bin/node apps/host/dist/index.js --host 127.0.0.1 --port 5174
 Restart=always
 RestartSec=3
 StateDirectory=signage
 StateDirectoryMode=0700
+UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
