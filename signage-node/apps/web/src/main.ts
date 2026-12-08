@@ -6,6 +6,9 @@ import {
   validateSetupInput,
   attachMediaFailureGuard,
   DEFAULT_MEDIA_LOAD_TIMEOUT_MS,
+  runFirstBootProvisioning,
+  buildPairingQrPayload,
+  renderPairingQrSvg,
   type DeviceInfoAdapter
 } from '@signage/player-core';
 import { hashSha256Hex, type PinVerifier } from '@signage/protocol';
@@ -21,7 +24,8 @@ import {
   HostStorageAdapter,
   HostDeviceInfoAdapter,
   migrateLegacyLocalStorageToHost,
-  startHostAliveHeartbeat
+  startHostAliveHeartbeat,
+  fetchHostProvisioning
 } from './adapters/host.ts';
 import { attemptVideoAutoplay } from './autoplay.ts';
 
@@ -122,7 +126,15 @@ async function bootstrap() {
   let isPollingPairing = false;
   let pollAborted = false;
   let isStartingPlayer = false;
+  let waitingRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let deviceKeyFingerprint = '';
+
+  function stopWaitingRetry() {
+    if (waitingRetryTimer !== null) {
+      clearTimeout(waitingRetryTimer);
+      waitingRetryTimer = null;
+    }
+  }
 
   try {
     const pubJwk = await keyStore.getPublicKeyJwk();
@@ -170,14 +182,84 @@ async function bootstrap() {
     return el;
   }
 
+  function renderWaitingServer(attemptedUrls: string[], lastError: string) {
+    setupOverlay.innerHTML = '';
+    setupOverlay.style.display = 'flex';
+
+    const card = document.createElement('div');
+    card.id = 'waiting-server-card';
+    card.className = 'card';
+
+    card.appendChild(createTextEl('h2', 'Menunggu Server', { color: '#38bdf8', marginBottom: '0.5rem' }));
+    card.appendChild(
+      createTextEl('p', 'Server CMS belum terjangkau. Node akan mencoba menghubungkan ulang secara otomatis.', {
+        color: '#94a3b8',
+        fontSize: '0.9rem',
+        marginBottom: '1rem'
+      })
+    );
+
+    const list = document.createElement('ul');
+    list.id = 'waiting-server-urls';
+    Object.assign(list.style, {
+      textAlign: 'left',
+      background: '#0f172a',
+      border: '1px solid #334155',
+      borderRadius: '6px',
+      padding: '0.75rem 1.25rem',
+      margin: '0 0 1rem 0',
+      fontSize: '0.85rem',
+      color: '#e2e8f0',
+      wordBreak: 'break-all'
+    });
+    for (const url of attemptedUrls) {
+      const li = document.createElement('li');
+      li.textContent = url;
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+
+    if (lastError) {
+      card.appendChild(
+        createTextEl('div', `Status terakhir: ${lastError}`, {
+          fontSize: '0.8rem',
+          color: '#fbbf24',
+          marginBottom: '1rem'
+        })
+      );
+    }
+
+    const btnManual = document.createElement('button');
+    btnManual.id = 'btn-manual-setup';
+    btnManual.type = 'button';
+    btnManual.textContent = 'Konfigurasi Manual';
+    Object.assign(btnManual.style, {
+      background: '#334155',
+      color: '#fff',
+      fontSize: '0.85rem',
+      padding: '0.6rem'
+    });
+    btnManual.onclick = () => {
+      stopWaitingRetry();
+      setupGuard.requestOpenSetup();
+      renderOverlay();
+    };
+    card.appendChild(btnManual);
+
+    setupOverlay.appendChild(card);
+  }
+
   /**
    * Merender overlay secara dinamis sesuai status `SetupGuard`:
    * - `playback`: `#setup-overlay` kosong & tersembunyi (nol elemen formulir di DOM).
    * - `pin_prompt`: HANYA merender `#pin-prompt-card` (ND-08 / SEC-T30).
    * - `setup_form`: merender `#setup-form-card` (hanya untuk node belum PAIRED atau setelah PIN valid).
-   * - `pairing_code`: merender `#setup-code-card`.
+   * - `pairing_code`: merender `#setup-code-card` (kode + QR SVG).
    */
-  function renderOverlay(errorMessage?: string, pairingInfo?: { code: string; serverUrl: string }) {
+  function renderOverlay(
+    errorMessage?: string,
+    pairingInfo?: { code: string; serverUrl: string; qrPayload?: string; nodeName?: string }
+  ) {
     setupOverlay.innerHTML = '';
 
     if (setupGuard.getMode() === 'playback') {
@@ -302,6 +384,25 @@ async function bootstrap() {
       codeEl.id = 'display-pairing-code';
       codeEl.className = 'code-display';
       card.appendChild(codeEl);
+
+      // N1-8: Tampilkan QR pairing SVG otomatis di samping/bawah kode
+      const qrPayload =
+        pairingInfo.qrPayload ||
+        buildPairingQrPayload({
+          serverUrl: pairingInfo.serverUrl,
+          pairingCode: pairingInfo.code,
+          nodeName: pairingInfo.nodeName || 'Signage',
+          deviceFingerprint: deviceKeyFingerprint
+        });
+      const qrWrap = document.createElement('div');
+      qrWrap.id = 'pairing-qr-svg';
+      Object.assign(qrWrap.style, {
+        display: 'flex',
+        justifyContent: 'center',
+        margin: '0.75rem 0'
+      });
+      qrWrap.innerHTML = renderPairingQrSvg(qrPayload, 168);
+      card.appendChild(qrWrap);
 
       const fpEl = createTextEl('div', `Sidik Jari Kunci Perangkat: ${deviceKeyFingerprint}`);
       fpEl.className = 'fp-box';
@@ -515,7 +616,7 @@ async function bootstrap() {
 
           const regData = await regRes.json();
           setupGuard.enterPairingCodeView();
-          renderOverlay(undefined, { code: regData.pairing_code, serverUrl });
+          renderOverlay(undefined, { code: regData.pairing_code, serverUrl, nodeName });
 
           pollForPairing(regData.device_id, regData.poll_token, serverUrl, caFingerprint, nodeName, pinVerifier);
         } catch (err: any) {
@@ -654,9 +755,62 @@ async function bootstrap() {
     }
   });
 
+  async function attemptAutoFirstBootProvisioning() {
+    if (!hostShell.isHost || (savedConfig && savedConfig.deviceId && savedConfig.deviceToken)) {
+      renderOverlay();
+      return;
+    }
+
+    const provisioning = await fetchHostProvisioning({ hostToken: hostShell.hostToken });
+    if (!provisioning || provisioning.server_urls.length === 0) {
+      renderOverlay();
+      return;
+    }
+
+    const result = await runFirstBootProvisioning({
+      provisioning,
+      net,
+      keyStore,
+      deviceInfo
+    });
+
+    if (result.status === 'pairing') {
+      stopWaitingRetry();
+      setupGuard.enterPairingCodeView();
+      renderOverlay(undefined, {
+        code: result.pairingCode,
+        serverUrl: result.serverUrl,
+        qrPayload: result.qrPayload,
+        nodeName: result.nodeName
+      });
+      pollForPairing(
+        result.deviceId,
+        result.pollToken,
+        result.serverUrl,
+        result.caFingerprint,
+        result.nodeName,
+        result.pinVerifier
+      );
+      return;
+    }
+
+    if (result.status === 'waiting_server') {
+      renderWaitingServer(result.attemptedUrls, result.lastError);
+      stopWaitingRetry();
+      waitingRetryTimer = setTimeout(() => {
+        void attemptAutoFirstBootProvisioning();
+      }, 5000);
+      return;
+    }
+
+    renderOverlay();
+  }
+
   if (savedConfig && savedConfig.deviceId && savedConfig.deviceToken) {
     renderOverlay();
     startPlayer(savedConfig);
+  } else if (hostShell.isHost) {
+    void attemptAutoFirstBootProvisioning();
   } else {
     renderOverlay();
   }

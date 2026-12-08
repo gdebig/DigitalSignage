@@ -202,9 +202,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Perluas `StorageAdapter`/`DeviceInfoAdapter` di `packages/player-core/src/adapters.ts`, hubungkan antrean JSONL host + `temp_c` + `uptime_s` + `error_count` nyata di `packages/player-core/src/telemetry.ts`, perbarui `HostStorageAdapter`/`HostDeviceInfoAdapter` di `apps/web/src/adapters/host.ts`, dan ganti kanvas palsu di `apps/web/src/main.ts` dengan `POST /__screenshot`.
     4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-7`.
 
-- [ ] **N1-8 Provisioning & first boot** (AN-01/13/22)
+- [x] **N1-8 Provisioning & first boot** (AN-01/13/22)
   - Baca `/boot/firmware/signage-node.json` (atau partisi data) berisi `server_urls[]`, `ca_fingerprint`, `enrollment_token?`, `node_name_prefix`; mDNS `_signage._tcp`; layar pairing otomatis (kode+QR) pada boot pertama; mulai tayang segera setelah aset item pertama lengkap; "Menunggu server" dengan alamat yang dicoba bila server tak terjangkau.
   - Selesai bila: node baru tanpa input keyboard muncul kode pairing, dipasangkan dari CMS, dan tayang; boot berikutnya langsung tayang.
+  - **Rencana singkat N1-8 (2026-12-08):**
+    1. Tulis uji `apps/host/test/provisioning.test.ts` lebih dulu (TDD Red): (a) pembacaan urutan `/boot/firmware/signage-node.json` → `<stateDir>/signage-node.json` → env + validasi ketat HTTPS/CA fingerprint (ND-04) + parser & discovery mDNS `_signage._tcp` (`avahi-browse -ptr`) + endpoint `GET /__provisioning` (ND-10); (b) alur first boot zero-keyboard (`runFirstBootProvisioning` & QR SVG): semua URL tak terjangkau → status `waiting_server` menampilkan daftar alamat dicoba; fallback ke URL server nyata → auto-register menghasilkan kode pairing + QR SVG → dipasangkan dari CMS → tersimpan di `identity.json` → boot berikutnya langsung tayang tanpa setup; (c) `SyncEngine` first boot mengaktifkan penayangan segera setelah aset item pertama lengkap sembari menyelesaikan aset berikutnya di latar.
+    2. Buat `apps/host/src/provisioning.ts` (pembaca berkas boot/partisi data/env + `parseAvahiBrowseOutput` / `discoverMdnsServers`) dan ekspos `GET /__provisioning` di `apps/host/src/server.ts`.
+    3. Buat `packages/player-core/src/provisioning.ts` (`runFirstBootProvisioning`, `buildPairingQrPayload`, `renderPairingQrSvg`), perbarui `packages/player-core/src/sync.ts` untuk aktivasi dini item pertama pada first boot (`activeManifest === null`), ekspor dari `packages/player-core/src/index.ts`, tambahkan `fetchHostProvisioning` di `apps/web/src/adapters/host.ts`, dan hubungkan layar otomatis "Menunggu server" + pairing (kode+QR) + auto-playback di `apps/web/src/main.ts`.
+    4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-8`.
 
 - [ ] **N1-9 Profil root read-only (profil A)** (SDD §10.12)
   - `install-autostart.sh --data-partition` + `--overlay` (terakhir); verifikasi bahwa seluruh penulisan ada di `/var/lib/signage`; mode pemeliharaan (`signage-maintenance on|off`).

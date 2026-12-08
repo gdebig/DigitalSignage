@@ -15,6 +15,7 @@ import { HostMediaStore, MediaStoreError } from './media.js';
 import { HostWatchdog } from './watchdog.js';
 import { HostEventQueue } from './event-queue.js';
 import { captureHostScreenshot, readSystemInfo } from './sysinfo.js';
+import { loadProvisioningConfig } from './provisioning.js';
 import type { SdNotifyOptions } from './sd-notify.js';
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
@@ -49,6 +50,9 @@ export interface HostServerOptions {
   sdNotifyEnv?: NodeJS.ProcessEnv;
   thermalDir?: string;
   screenshotCapturer?: () => Promise<Buffer | null>;
+  bootConfigPath?: string;
+  mdnsDiscoverer?: () => Promise<string[]>;
+  allowInsecureProvisioning?: boolean;
 }
 
 export interface HostServerInstance {
@@ -217,6 +221,27 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
           await readRequestBody(req).catch(() => '');
           const ts = watchdog.recordAlive();
           sendJson(res, 200, { ok: true, ts });
+          return;
+        }
+
+        // N1-8: Provisioning (/boot/firmware/signage-node.json, partisi data, env, mDNS _signage._tcp)
+        if (pathname === '/__provisioning' && method === 'GET') {
+          let deviceSuffix = '';
+          try {
+            const pub = store.getPublicKeyJwk();
+            const rawId = `${pub.x || ''}${pub.y || ''}`.replace(/[^A-Za-z0-9]/g, '');
+            if (rawId) deviceSuffix = rawId.slice(0, 6).toUpperCase();
+          } catch {
+            // fallback hostname suffix
+          }
+          const provisioning = await loadProvisioningConfig({
+            stateDir: options.stateDir,
+            bootConfigPath: options.bootConfigPath,
+            allowInsecure: options.allowInsecureProvisioning,
+            mdnsDiscoverer: options.mdnsDiscoverer,
+            deviceSuffix
+          });
+          sendJson(res, 200, { ok: true, provisioning });
           return;
         }
 

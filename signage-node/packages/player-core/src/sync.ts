@@ -339,8 +339,10 @@ export class SyncEngine {
         throw new Error('Manifest signature verification failed; discarded');
       }
 
-      // 2. Diff Assets and Download Missing (N1-4: skip item non-kritis gagal 3x, tahan aktivasi bila item kritis gagal)
-      const manifestToActivate = await this.ensureAssetsDownloaded(manifest);
+      // 2. Diff Assets and Download Missing (N1-4: skip item non-kritis gagal 3x, tahan aktivasi bila item kritis gagal;
+      //    N1-8: pada first boot saat activeManifest === null, aktifkan item pertama segera setelah asetnya lengkap)
+      const isFirstBoot = this.activeManifest === null;
+      const manifestToActivate = await this.ensureAssetsDownloaded(manifest, isFirstBoot);
 
       // 3. Atomic Activation: simpan manifest valid sebelumnya ke active_manifest_prev, lalu tulis active_manifest
       if (
@@ -388,7 +390,38 @@ export class SyncEngine {
     return false;
   }
 
-  private async ensureAssetsDownloaded(manifest: Manifest): Promise<Manifest> {
+  private getFirstBootPlayableCandidate(manifest: Manifest): {
+    firstItemId: string;
+    firstAssetSha: string;
+    partialManifest: Manifest;
+  } | null {
+    const rootItem = manifest.items?.[manifest.root];
+    if (!rootItem || rootItem.type !== 'playlist' || !Array.isArray(rootItem.children) || rootItem.children.length < 2) {
+      return null;
+    }
+    const firstItemId = rootItem.children[0];
+    const firstItem = manifest.items[firstItemId];
+    if (!firstItem || !firstItem.asset_id) return null;
+    const firstAsset = manifest.assets?.[firstItem.asset_id];
+    if (!firstAsset?.sha256) return null;
+
+    return {
+      firstItemId,
+      firstAssetSha: firstAsset.sha256,
+      partialManifest: {
+        ...manifest,
+        items: {
+          ...manifest.items,
+          [manifest.root]: {
+            ...rootItem,
+            children: [firstItemId]
+          }
+        }
+      }
+    };
+  }
+
+  private async ensureAssetsDownloaded(manifest: Manifest, allowEarlyFirstItem = false): Promise<Manifest> {
     if (!manifest.assets) return manifest;
     const uniqueAssets = new Map<string, ManifestAsset>();
     for (const asset of Object.values(manifest.assets)) {
@@ -401,6 +434,27 @@ export class SyncEngine {
       const has = await this.storage.hasAsset(asset.sha256);
       if (!has) {
         assetsToDownload.push(asset);
+      }
+    }
+
+    // N1-8: Pada first boot (activeManifest === null), prioritaskan aset item pertama dan tayangkan segera setelah lengkap
+    const earlyCandidate = allowEarlyFirstItem ? this.getFirstBootPlayableCandidate(manifest) : null;
+    let earlyActivated = false;
+    const triggerEarlyActivation = () => {
+      if (!earlyCandidate || earlyActivated) return;
+      earlyActivated = true;
+      this.activeManifest = earlyCandidate.partialManifest;
+      this.events.onManifestActivated?.(earlyCandidate.partialManifest);
+    };
+
+    if (earlyCandidate) {
+      const firstIdx = assetsToDownload.findIndex((a) => a.sha256 === earlyCandidate.firstAssetSha);
+      if (firstIdx > 0) {
+        const [firstAsset] = assetsToDownload.splice(firstIdx, 1);
+        assetsToDownload.unshift(firstAsset);
+      } else if (firstIdx === -1 && assetsToDownload.length > 0) {
+        // Aset item pertama sudah tersedia di disk sementara aset lain belum -> aktifkan dini segera
+        triggerEarlyActivation();
       }
     }
 
@@ -422,6 +476,12 @@ export class SyncEngine {
             const ok = await this.downloadAssetWithAttempts(asset);
             if (!ok) {
               failedShas.add(asset.sha256);
+            } else if (
+              earlyCandidate &&
+              asset.sha256 === earlyCandidate.firstAssetSha &&
+              assetsToDownload.length > 1
+            ) {
+              triggerEarlyActivation();
             }
           }
         })()

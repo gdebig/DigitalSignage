@@ -1,6 +1,7 @@
 import type {
   DeviceInfoAdapter,
   KeyStoreAdapter,
+  ProvisioningPayload,
   StorageAdapter
 } from '@signage/player-core';
 import type { Capabilities } from '@signage/protocol';
@@ -591,4 +592,31 @@ export function startHostAliveHeartbeat(
     stopped = true;
     clearInterval(timer);
   };
+}
+
+/**
+ * N1-8: Mengambil konfigurasi provisioning (berkas boot/partisi data/env + mDNS _signage._tcp) dari host lokal.
+ */
+export async function fetchHostProvisioning(
+  options: HostAdapterOptions = {}
+): Promise<ProvisioningPayload | null> {
+  const meta = readHostShellMeta();
+  const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
+  const hostToken = options.hostToken ?? meta.hostToken;
+  const fetchFn = options.fetchFn ?? getDefaultFetch();
+
+  try {
+    const res = await fetchFn(`${baseUrl}/__provisioning`, {
+      method: 'GET',
+      headers: buildHostHeaders(hostToken)
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data && data.ok === true && data.provisioning && typeof data.provisioning === 'object') {
+      return data.provisioning as ProvisioningPayload;
+    }
+  } catch {
+    // abaikan
+  }
+  return null;
 }
