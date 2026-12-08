@@ -13,6 +13,8 @@ export const HELLO_TIMEOUT_SECONDS = 5;
 export const BACKOFF_INITIAL_SECONDS = 1;
 export const BACKOFF_MAX_SECONDS = 60;
 export const BACKOFF_JITTER_RATIO = 0.2; // 20%
+export const BOOT_JITTER_MAX_SECONDS = 15; // 0–15s random boot jitter
+export const POLLING_INTERVAL_SECONDS = 30;
 export const WS_RECONNECT_LONG_INTERVAL_SECONDS = 300; // 5 minutes
 
 export const OFFLINE_EVENT_QUEUE_MAX = 1000;

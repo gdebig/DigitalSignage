@@ -10,6 +10,7 @@ import {
 import type { NetAdapter, StorageAdapter } from './adapters.js';
 import { classifyAuthFailure, type AuthStatus } from './auth-failure.js';
 import type { ClockManager } from './clock.js';
+import { parseRetryAfterMs } from './connection.js';
 import type { SignerManager } from './signer.js';
 import type { TelemetryManager } from './telemetry.js';
 
@@ -25,6 +26,7 @@ export interface SyncEvents {
   onManifestActivated?: (manifest: Manifest) => void;
   onSyncError?: (error: Error) => void;
   onAuthStatusChange?: (status: AuthStatus, detail: AuthStatusDetail) => void;
+  onRetryAfter?: (delayMs: number) => void;
   /** @deprecated Dipertahankan non-destruktif; gunakan onAuthStatusChange (N0-3). */
   onDeviceUnpaired?: (reason: string) => void;
 }
@@ -39,6 +41,7 @@ export class SyncEngine {
   private consecutiveInvalidTokenCount = 0;
   private unknownRetryTimer: ReturnType<typeof setInterval> | null = null;
   private unknownStartedAt: number | null = null;
+  private retryAfterUntilMs = 0;
 
   constructor(
     private net: NetAdapter,
@@ -129,6 +132,8 @@ export class SyncEngine {
 
   async syncManifest(isRetry = false): Promise<boolean> {
     if (this.downloading) return false;
+    // N0-4: Hormati jeda Retry-After sebelum mengirim permintaan REST berikutnya
+    if (Date.now() < this.retryAfterUntilMs) return false;
     this.downloading = true;
 
     try {
@@ -239,6 +244,17 @@ export class SyncEngine {
         }
 
         // 4. transient (including 401 without code, bad_signature, bad_request_auth, <3 invalid_token)
+        this.downloading = false;
+        return false;
+      }
+
+      if (res.status === 429 || res.status === 503) {
+        const retryHeader = res.headers?.['retry-after'] ?? res.headers?.['Retry-After'];
+        const retryMs = parseRetryAfterMs(retryHeader);
+        if (retryMs !== null) {
+          this.retryAfterUntilMs = Date.now() + retryMs;
+          this.events.onRetryAfter?.(retryMs);
+        }
         this.downloading = false;
         return false;
       }

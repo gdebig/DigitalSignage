@@ -140,7 +140,8 @@ function createInstrumentedHarness(
     nodeName: 'Node-N03',
     deviceId: 'dev-sim-1234',
     deviceToken: 'sim_dev_token_valid',
-    nowProvider: opts.nowProvider
+    nowProvider: opts.nowProvider,
+    bootJitterMaxSeconds: 0
   });
   player.signer.setServerSigningKeys([sim.keyInfo]);
 

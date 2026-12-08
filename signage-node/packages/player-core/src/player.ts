@@ -26,6 +26,8 @@ export interface PlayerConfig {
   pinVerifier?: PinVerifier | null;
   commandCallbacks?: import('./command.js').CommandCallbacks;
   nowProvider?: () => number;
+  bootJitterMaxSeconds?: number;
+  rng?: () => number;
 }
 
 export class PlayerCore {
@@ -83,6 +85,10 @@ export class PlayerCore {
             this.sync.handleRevoked('bye:revoked', 'device_revoked').catch(() => {});
           }
         }
+      },
+      {
+        rng: this.config.rng,
+        bootJitterMaxSeconds: this.config.bootJitterMaxSeconds
       }
     );
 
@@ -121,6 +127,9 @@ export class PlayerCore {
             this.scheduler.stop();
           }
           this.onAuthStatusChangeHandler?.(status, detail);
+        },
+        onRetryAfter: (delayMs) => {
+          this.connection.applyRetryAfterMs(delayMs);
         },
         onDeviceUnpaired: (reason: string) => {
           this.onDeviceUnpairedHandler?.(reason);

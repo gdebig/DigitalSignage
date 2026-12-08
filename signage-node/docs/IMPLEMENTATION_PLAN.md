@@ -84,9 +84,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Perbarui `apps/web/src/main.ts`: hapus `removeItem('player_config')` & `keyStore.clearKeys()` dari `setOnDeviceUnpaired`, pasang handler `setOnAuthStatusChange` (lencana `IDENTITY_UNKNOWN` tanpa hentikan cache; layar netral `REVOKED`), dan sediakan tombol eksplisit "Hapus Identitas & Pair Ulang" pada form Setup (Ctrl+S + PIN + konfirmasi ganda) selain `cmd.reset`.
     4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, tandai `[x]`, dan commit `N0-3`.
 
-- [ ] **N0-4 Koneksi ramah server** (N-06; `connection.ts`, `packages/protocol/src/constants.ts`)
+- [x] **N0-4 Koneksi ramah server** (N-06; `connection.ts`, `packages/protocol/src/constants.ts`)
   - Backoff 1→60 dtk jitter 20% (konstanta dari `constants`), jitter awal acak 0–15 dtk pada boot, hormati `Retry-After`, fallback polling tiap 30 dtk dipertahankan, coba WS lagi tiap 5 menit. Tutup soket lama saat membuat baru.
   - Selesai bila: uji unit jadwal backoff (deterministik dengan RNG injeksi); uji 50 klien simulasi menyebar ≥ 15 dtk.
+  - **Rencana singkat N0-4 (2026-12-08):**
+    1. Tulis uji `packages/player-core/test/connection.test.ts` lebih dulu (TDD Red): (a) uji unit jadwal backoff `1→60` dtk jitter ±20% (deterministik dengan RNG injeksi `0`, `0.5`, `1`) + override `Retry-After`; (b) uji `parseRetryAfterMs()` (delta detik & HTTP-date); (c) uji 50 klien simulasi boot bersamaan menyebar `≥ 15` dtk tanpa thundering herd; (d) uji penutupan soket lama sebelum membuat soket baru; (e) uji fallback polling tiap 30 dtk + coba ulang WS tiap 5 menit (`WS_RECONNECT_LONG_INTERVAL_SECONDS = 300`); (f) uji penghormatan `Retry-After` pada `429` di `SyncEngine` & `ConnectionManager`.
+    2. Tambahkan konstanta `BOOT_JITTER_MAX_SECONDS = 15` dan `POLLING_INTERVAL_SECONDS = 30` secara identik pada `packages/protocol/src/constants.ts` di `signage-node` dan `signage-server` (jaga paritas protokol).
+    3. Perbarui `packages/player-core/src/connection.ts`, `sync.ts`, dan `player.ts` (ekspor `computeBackoffDelayMs`, `computeInitialBootJitterMs`, `parseRetryAfterMs`, tutup soket lama di `connectWs()`, jitter boot 0–15 dtk, backoff 1→60 dtk ±20%, hormati `Retry-After`, polling 30 dtk, coba WS tiap 5 menit).
+    4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di kedua repo + cek `diff` protokol kosong, tandai `[x]`, dan commit `N0-4`.
 
 - [ ] **N0-5 Berkas deploy Linux** (N-01; `deploy/linux/`)
   - Tulis `signage-node.service` (Lampiran A), `signage-kiosk.sh` (Lampiran B), `node.env.example`, `fallback.html` (logo + "Menunggu konten", tanpa dependensi jaringan), `install-autostart.sh` (pasang paket, buat user `signage`, direktori `/opt/signage`, `/var/lib/signage`, `/etc/signage/node.env`, aktifkan unit, autologin LightDM/GDM/labwc, matikan blanking, pasang `chrony`/`fake-hwclock`, opsi `--data-partition`, `--overlay` terpisah dan **terakhir**; idempoten; `--dry-run`).

@@ -243,7 +243,8 @@ describe('N0-2 — Reliable ClockManager (Monotonic Anchor, /healthz Bootstrap &
       nodeName: 'Skewed-Clock-Node',
       deviceId: 'dev-sim-1234',
       deviceToken: 'sim_dev_token_valid',
-      nowProvider: () => Date.now() + nodeSkewMs
+      nowProvider: () => Date.now() + nodeSkewMs,
+      bootJitterMaxSeconds: 0
     });
     player.signer.setServerSigningKeys([sim.keyInfo]);
 
