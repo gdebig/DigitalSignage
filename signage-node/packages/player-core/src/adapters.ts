@@ -27,6 +27,10 @@ export interface StorageAdapter {
   hasAsset: (sha256: string) => Promise<boolean>;
   listAssets: () => Promise<string[]>;
   deleteAsset: (sha256: string) => Promise<void>;
+  // N1-2 / N1-3: Metode opsional untuk penyimpanan media resumable di host (/__media/*)
+  getPartialAssetOffset?: (sha256: string) => Promise<number>;
+  appendAssetChunk?: (sha256: string, offset: number, chunk: Uint8Array) => Promise<number>;
+  commitAsset?: (sha256: string, size: number, mime?: string) => Promise<string>;
 }
 
 export interface DeviceInfoAdapter {

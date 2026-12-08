@@ -16,6 +16,17 @@ import type { TelemetryManager } from './telemetry.js';
 
 export const IDENTITY_UNKNOWN_RETRY_INTERVAL_MS = 60_000; // 60 detik (Kontrak §10.3)
 export const IDENTITY_UNKNOWN_MAX_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 jam (Kontrak §10.3)
+export const DOWNLOAD_CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MiB per potongan Range (N1-3)
+export const DEFAULT_CHUNK_MAX_RETRIES = 3;
+export const DEFAULT_CHUNK_RETRY_BASE_MS = 500;
+const GC_UNREFERENCED_STORAGE_KEY = 'asset_gc_unreferenced';
+
+export interface SyncEngineOptions {
+  chunkSizeBytes?: number;
+  chunkMaxRetries?: number;
+  chunkRetryBaseMs?: number;
+  gcGracePeriodMs?: number;
+}
 
 export interface AuthStatusDetail {
   code: AuthErrorCode | null;
@@ -43,6 +54,11 @@ export class SyncEngine {
   private unknownStartedAt: number | null = null;
   private retryAfterUntilMs = 0;
 
+  private readonly chunkSizeBytes: number;
+  private readonly chunkMaxRetries: number;
+  private readonly chunkRetryBaseMs: number;
+  private readonly gcGracePeriodMs: number;
+
   constructor(
     private net: NetAdapter,
     private storage: StorageAdapter,
@@ -50,8 +66,14 @@ export class SyncEngine {
     private telemetry: TelemetryManager,
     private serverUrl: string,
     private events: SyncEvents = {},
-    private clock?: ClockManager
-  ) {}
+    private clock?: ClockManager,
+    options: SyncEngineOptions = {}
+  ) {
+    this.chunkSizeBytes = options.chunkSizeBytes ?? DOWNLOAD_CHUNK_SIZE_BYTES;
+    this.chunkMaxRetries = options.chunkMaxRetries ?? DEFAULT_CHUNK_MAX_RETRIES;
+    this.chunkRetryBaseMs = options.chunkRetryBaseMs ?? DEFAULT_CHUNK_RETRY_BASE_MS;
+    this.gcGracePeriodMs = options.gcGracePeriodMs ?? ASSET_GC_GRACE_PERIOD_HOURS * 3600 * 1000;
+  }
 
   async init() {
     // Load last valid manifest from local storage (offline-first requirement)
@@ -315,18 +337,137 @@ export class SyncEngine {
       }
     }
 
-    const parallelLimit = manifest.policy?.download_parallel || DOWNLOAD_PARALLEL_DEFAULT;
-    for (let i = 0; i < assetsToDownload.length; i += parallelLimit) {
-      const batch = assetsToDownload.slice(i, i + parallelLimit);
-      await Promise.all(batch.map((asset) => this.downloadAsset(asset)));
+    const parallelLimit = Math.max(
+      1,
+      manifest.policy?.download_parallel || DOWNLOAD_PARALLEL_DEFAULT
+    );
+    let nextIdx = 0;
+    const workers: Promise<void>[] = [];
+    const workerCount = Math.min(parallelLimit, assetsToDownload.length);
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (true) {
+            const idx = nextIdx++;
+            if (idx >= assetsToDownload.length) return;
+            await this.downloadAsset(assetsToDownload[idx]);
+          }
+        })()
+      );
     }
+    await Promise.all(workers);
+  }
+
+  private async fetchRangeChunkWithRetry(
+    url: string,
+    path: string,
+    start: number,
+    end: number
+  ): Promise<{ status: number; data: Uint8Array }> {
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt <= this.chunkMaxRetries; attempt++) {
+      try {
+        const headers = await this.signer.buildSignedRestHeaders('GET', path);
+        headers['Range'] = `bytes=${start}-${end}`;
+        const res = await this.net.fetch(url, { method: 'GET', headers });
+        if (res.status === 206 || res.status === 200) {
+          const data = new Uint8Array(await res.arrayBuffer());
+          return { status: res.status, data };
+        }
+        lastError = new Error(`Asset chunk download failed: HTTP ${res.status}`);
+        // Jangan retry untuk error klien permanen selain 429/408
+        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+          throw lastError;
+        }
+      } catch (err: any) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        if (attempt >= this.chunkMaxRetries) {
+          break;
+        }
+      }
+      const delayMs = this.chunkRetryBaseMs * Math.pow(2, attempt);
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+    throw lastError || new Error('Asset chunk download failed');
   }
 
   private async downloadAsset(asset: ManifestAsset) {
     const url = asset.url.startsWith('http') ? asset.url : `${this.serverUrl}${asset.url}`;
     const path = asset.url.startsWith('http') ? new URL(asset.url).pathname : asset.url;
-    const headers = await this.signer.buildSignedRestHeaders('GET', path);
 
+    const hasResumableHost =
+      typeof this.storage.getPartialAssetOffset === 'function' &&
+      typeof this.storage.appendAssetChunk === 'function' &&
+      typeof this.storage.commitAsset === 'function';
+
+    // Jalur utama N1-3: unduhan potongan Range 8 MiB -> PUT ke host, resumable dari offset host, tanpa arrayBuffer() penuh
+    if (hasResumableHost && typeof asset.size === 'number' && asset.size >= 0) {
+      let offset = await this.storage.getPartialAssetOffset!(asset.sha256);
+      if (offset > asset.size) {
+        await this.storage.deleteAsset(asset.sha256);
+        offset = 0;
+      }
+
+      if (asset.size === 0) {
+        await this.storage.appendAssetChunk!(asset.sha256, 0, new Uint8Array(0));
+      } else {
+        while (offset < asset.size) {
+          const end = Math.min(offset + this.chunkSizeBytes - 1, asset.size - 1);
+          let chunkResult: { status: number; data: Uint8Array };
+          try {
+            chunkResult = await this.fetchRangeChunkWithRetry(url, path, offset, end);
+          } catch (err) {
+            await this.telemetry.recordEvent('asset_fail', {
+              url: asset.url,
+              sha256: asset.sha256,
+              offset
+            });
+            throw err;
+          }
+
+          if (chunkResult.status === 200) {
+            // Fallback bila server mengabaikan Range dan mengirim berkas utuh
+            const remaining =
+              offset === 0 ? chunkResult.data : chunkResult.data.subarray(offset);
+            if (remaining.byteLength === 0) {
+              throw new Error(`Empty response while downloading ${asset.url} at offset ${offset}`);
+            }
+            let pos = 0;
+            while (pos < remaining.byteLength && offset < asset.size) {
+              const sliceEnd = Math.min(pos + this.chunkSizeBytes, remaining.byteLength);
+              const slice = remaining.subarray(pos, sliceEnd);
+              offset = await this.storage.appendAssetChunk!(asset.sha256, offset, slice);
+              pos = sliceEnd;
+            }
+          } else {
+            if (chunkResult.data.byteLength === 0) {
+              await this.telemetry.recordEvent('asset_fail', {
+                url: asset.url,
+                sha256: asset.sha256,
+                offset,
+                reason: 'empty_chunk'
+              });
+              throw new Error(`Empty 206 chunk for ${asset.url} at offset ${offset}`);
+            }
+            offset = await this.storage.appendAssetChunk!(asset.sha256, offset, chunkResult.data);
+          }
+        }
+      }
+
+      try {
+        await this.storage.commitAsset!(asset.sha256, asset.size, asset.mime);
+      } catch (err) {
+        await this.telemetry.recordEvent('asset_corrupt', {
+          url: asset.url,
+          sha256: asset.sha256
+        });
+        throw err;
+      }
+      return;
+    }
+
+    // Fallback untuk adaptor non-host (mode browser dev / mock unit test tanpa /__media/*)
+    const headers = await this.signer.buildSignedRestHeaders('GET', path);
     const res = await this.net.fetch(url, {
       method: 'GET',
       headers
@@ -353,14 +494,45 @@ export class SyncEngine {
   }
 
   private async runAssetGarbageCollection(activeManifest: Manifest) {
-    const referencedSha256s = new Set(Object.values(activeManifest.assets).map((a) => a.sha256));
+    const referencedSha256s = new Set(Object.values(activeManifest.assets || {}).map((a) => a.sha256));
     const allStoredAssets = await this.storage.listAssets();
+    const nowMs = this.clock ? this.clock.getCorrectedTimeMs() : Date.now();
 
-    for (const sha of allStoredAssets) {
-      if (!referencedSha256s.has(sha)) {
-        // In full production, respect 24h grace period metadata
-        await this.storage.deleteAsset(sha);
+    let unreferencedMap: Record<string, number> = {};
+    try {
+      const raw = await this.storage.getItem(GC_UNREFERENCED_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          unreferencedMap = parsed as Record<string, number>;
+        }
+      }
+    } catch {
+      unreferencedMap = {};
+    }
+
+    const storedSet = new Set(allStoredAssets);
+    for (const key of Object.keys(unreferencedMap)) {
+      if (!storedSet.has(key) || referencedSha256s.has(key)) {
+        delete unreferencedMap[key];
       }
     }
+
+    for (const sha of allStoredAssets) {
+      if (referencedSha256s.has(sha)) {
+        delete unreferencedMap[sha];
+        continue;
+      }
+      const firstUnreferencedAt = unreferencedMap[sha];
+      if (typeof firstUnreferencedAt !== 'number' || !Number.isFinite(firstUnreferencedAt)) {
+        // Mulai hitung masa tenggang 24 jam sebelum dihapus
+        unreferencedMap[sha] = nowMs;
+      } else if (nowMs - firstUnreferencedAt >= this.gcGracePeriodMs) {
+        await this.storage.deleteAsset(sha);
+        delete unreferencedMap[sha];
+      }
+    }
+
+    await this.storage.setItem(GC_UNREFERENCED_STORAGE_KEY, JSON.stringify(unreferencedMap));
   }
 }

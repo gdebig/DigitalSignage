@@ -157,9 +157,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Integrasikan rute `/__media/*` ke `apps/host/src/server.ts` dan perbarui `HostStorageAdapter` di `apps/web/src/adapters/host.ts` agar memakai `/__media/*` (termasuk helper resumable untuk `N1-3`).
     4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-2`.
 
-- [ ] **N1-3 Unduhan resumable** (N-05; `sync.ts`)
+- [x] **N1-3 Unduhan resumable** (N-05; `sync.ts`)
   - `downloadAsset`: potongan `Range` 8 MiB → `PUT` ke host; lanjut dari `offset` host; paralel = `policy.download_parallel`; retry per potongan dengan backoff; tidak ada `arrayBuffer()` seluruh berkas. GC hanya setelah aktivasi penuh + 24 jam.
   - Selesai bila: T-24 lulus (putus 60% + daya mati → lanjut); puncak memori renderer < 100 MB saat mengunduh 93 MB.
+  - **Rencana singkat N1-3 (2026-12-08):**
+    1. Tulis uji `packages/player-core/test/resumable-download.test.ts` lebih dulu (TDD Red): (a) T-24 unduh aset nyata ke `HostStorageAdapter`/`apps/host`, putus jaringan di ~60% + restart penuh host & `SyncEngine` (simulasi mati daya), lalu lanjut tepat dari offset host (`Range: bytes=<offset>-...`) tanpa mengunduh ulang 60% awal hingga commit SHA-256 sukses; (b) retry per potongan dengan backoff saat terjadi 503/galat jaringan sementara; (c) verifikasi batas paralelisme `policy.download_parallel`; (d) unduhan aset nyata **93 MiB** dalam potongan 8 MiB dengan puncak kenaikan memori heap < 100 MB; (e) GC hanya menghapus aset tak tereferensi setelah aktivasi penuh + masa tenggang 24 jam (tidak dihapus sebelum 24 jam).
+    2. Tambahkan metode opsional resumable (`getPartialAssetOffset?`, `appendAssetChunk?`, `commitAsset?`) pada `StorageAdapter` di `packages/player-core/src/adapters.ts`.
+    3. Perbarui `packages/player-core/src/sync.ts`: implementasikan `downloadAsset` berbasis potongan `Range` 8 MiB (`DOWNLOAD_CHUNK_SIZE_BYTES`) → `appendAssetChunk` → `commitAsset` dengan resume dari `getPartialAssetOffset`, retry per potongan + backoff eksponensial, batas konkurensi `policy.download_parallel`, serta GC masa tenggang 24 jam (`asset_gc_unreferenced`) hanya setelah aktivasi manifest berhasil.
+    4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-3`.
 
 - [ ] **N1-4 Aktivasi atomik & urutan rollback** (`sync.ts`)
   - Simpan `manifests/active.json` dan `active.prev.json` atomik; aktivasi hanya bila semua aset terverifikasi; satu aset gagal 3× → item dilewati + `asset_fail`, manifest tetap aktif bila lainnya lengkap (kebijakan: item kritis menahan aktivasi).
