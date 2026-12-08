@@ -154,3 +154,12 @@ export interface PendingCommand {
   created_at: number;
   delivered_at?: number | null;
 }
+
+export interface SigningKeyRecord {
+  kid: string;
+  enc_private?: string;
+  public_pem: string;
+  jwk: JsonWebKey;
+  status: 'active' | 'retired' | 'revoked';
+  created_at: number;
+}

@@ -1,5 +1,5 @@
 import { hashSha256Hex, type Manifest, type ManifestItem, type ManifestAsset } from '@signage/protocol';
-import type { Database } from '../db/database.js';
+import type { Repository } from '../db/repository.js';
 import type { KeyService } from '../keys/service.js';
 import type { Screen } from '../db/types.js';
 
@@ -7,7 +7,7 @@ export class ManifestService {
   private manifestCache = new Map<string, { manifest: Manifest; etag: string }>();
 
   constructor(
-    private db: Database,
+    private db: Repository,
     private keyService: KeyService
   ) {}
 

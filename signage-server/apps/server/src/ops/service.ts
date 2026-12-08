@@ -1,5 +1,5 @@
 import type { HealthzResponse } from '@signage/protocol';
-import type { Database } from '../db/database.js';
+import type { Repository } from '../db/repository.js';
 
 export interface HealthCheckResult {
   statusCode: 200 | 503;
@@ -7,7 +7,7 @@ export interface HealthCheckResult {
 }
 
 export class OpsService {
-  constructor(private db: Database) {}
+  constructor(private db: Repository) {}
 
   /**
    * SV-17 / SF-12 / SK0-6 / S0-7 / Q-16:

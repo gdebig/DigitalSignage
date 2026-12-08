@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import type { Database } from '../db/database.js';
+import type { Repository } from '../db/repository.js';
 import type { KeyService } from '../keys/service.js';
 import type { ManifestService } from '../manifest/service.js';
 import {
@@ -40,7 +40,7 @@ export class RealtimeService {
   private readonly pongTimeoutMs: number;
 
   constructor(
-    private db: Database,
+    private db: Repository,
     private keyService: KeyService,
     private manifestService: ManifestService,
     options: RealtimeServiceOptions = {}

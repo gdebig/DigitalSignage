@@ -13,7 +13,7 @@ import {
 import { open as openAsync } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { hashSha256Hex } from '@signage/protocol';
-import type { Database } from '../db/database.js';
+import type { Repository } from '../db/repository.js';
 import type { MediaItem } from '../db/types.js';
 import { safeJoin, safeJoinExistingFile, assertPathInsideDir } from '../security/safe-join.js';
 import { ensureSecureDir } from '../security/secrets.js';
@@ -107,7 +107,7 @@ export class MediaService {
   private partsDir: string;
 
   constructor(
-    private db: Database,
+    private db: Repository,
     storageDir: string
   ) {
     this.mediaDir = safeJoin(storageDir, 'media');

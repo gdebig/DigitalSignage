@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { Database } from '../db/database.js';
+import type { Repository } from '../db/repository.js';
 import type { KeyService } from '../keys/service.js';
 import type {
   PairingRegisterRequest,
@@ -19,7 +19,7 @@ export class PairingService {
   private pendingIssuedTokens = new Map<string, { token: string; expiresAt: number }>();
 
   constructor(
-    private db: Database,
+    private db: Repository,
     private keyService: KeyService
   ) {}
 

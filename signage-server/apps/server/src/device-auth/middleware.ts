@@ -6,11 +6,11 @@ import {
   type AuthErrorBody,
   type AuthErrorCode
 } from '@signage/protocol';
-import type { Database } from '../db/database.js';
+import type { Repository } from '../db/repository.js';
 import { verifyDeviceToken } from '../security/secrets.js';
 import { createPublicKey } from 'node:crypto';
 
-export function createDeviceAuthMiddleware(db: Database) {
+export function createDeviceAuthMiddleware(db: Repository) {
   return async function deviceAuthMiddleware(req: FastifyRequest, reply: FastifyReply) {
     const nowMs = Date.now();
     reply.header('X-Server-Time', nowMs);

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Config } from '../config/index.js';
-import type { Database } from '../db/database.js';
+import type { Repository } from '../db/repository.js';
 import type { AuthService } from '../auth/service.js';
 import type { MediaItem, Screen, Session, User, UserRole } from '../db/types.js';
 import {
@@ -162,7 +162,7 @@ function parseSessionRole(access: RouteAccessClass): UserRole | null {
  */
 export function registerRouteAccessControl(
   app: FastifyInstance,
-  db: Database,
+  db: Repository,
   authService: AuthService,
   config: Config
 ): void {

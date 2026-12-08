@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { Config } from './config/index.js';
-import { Database } from './db/database.js';
+import type { Repository } from './db/repository.js';
+import { JsonRepository } from './db/json-repository.js';
 import type { User } from './db/types.js';
 import { AuthService } from './auth/service.js';
 import { CaptchaService } from './auth/captcha.js';
@@ -46,7 +47,11 @@ import { validateProductionSecrets } from './security/secrets.js';
 import { registerSecurityHeaders } from './security/headers.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
-export function buildApp(config: Config): FastifyInstance {
+export interface BuildAppOptions {
+  repository?: Repository;
+}
+
+export function buildApp(config: Config, options?: BuildAppOptions): FastifyInstance {
   // SV-14: Pastikan produksi tidak pernah start dengan rahasia bawaan/lemah
   validateProductionSecrets(config);
 
@@ -59,7 +64,7 @@ export function buildApp(config: Config): FastifyInstance {
 
   // Services
   const isTestEnv = config.NODE_ENV === 'test' || process.env.VITEST === 'true';
-  const db = new Database(config.STORAGE_DIR);
+  const db: Repository = options?.repository ?? new JsonRepository(config.STORAGE_DIR);
   const authService = new AuthService(db);
   const captchaService = new CaptchaService();
   const loginThrottle = new LoginThrottle();

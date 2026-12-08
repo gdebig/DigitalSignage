@@ -1,9 +1,9 @@
 import { randomBytes, scryptSync, timingSafeEqual, createHmac } from 'node:crypto';
-import type { Database } from '../db/database.js';
+import type { Repository } from '../db/repository.js';
 import type { User, Session, UserRole } from '../db/types.js';
 
 export class AuthService {
-  constructor(private db: Database) {}
+  constructor(private db: Repository) {}
 
   hashPassword(password: string): string {
     const salt = randomBytes(16).toString('hex');
