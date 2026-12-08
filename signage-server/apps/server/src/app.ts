@@ -174,9 +174,10 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   (app as any).mediaService = mediaService;
   (app as any).captchaService = captchaService;
 
-  // S0-3: pembersihan nonce kadaluarsa dijalankan oleh app (satu-satunya pemilik state)
+  // S0-3 / S1-3: pembersihan nonce & sesi kadaluarsa dijalankan oleh app (satu-satunya pemilik state)
   const nonceCleanupTimer = setInterval(() => {
     void Promise.resolve(db.cleanExpiredNonces()).catch(() => {});
+    void Promise.resolve(db.cleanExpiredSessions()).catch(() => {});
   }, 60_000);
   if (typeof nonceCleanupTimer.unref === 'function') {
     nonceCleanupTimer.unref();

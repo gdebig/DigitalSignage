@@ -159,6 +159,8 @@ export class JsonRepository implements Repository {
   private storageDir?: string;
   private dbFilePath?: string;
   private bakFilePath?: string;
+  private sessionsFilePath?: string;
+  private pendingCommandsFilePath?: string;
   private screenshotsDir?: string;
 
   private dirty = false;
@@ -176,8 +178,12 @@ export class JsonRepository implements Repository {
       this.storageDir = storageDir;
       this.dbFilePath = safeJoin(storageDir, 'db.json');
       this.bakFilePath = safeJoin(storageDir, 'db.json.bak');
+      this.sessionsFilePath = safeJoin(storageDir, 'sessions.json');
+      this.pendingCommandsFilePath = safeJoin(storageDir, 'pending-commands.json');
       this.screenshotsDir = safeJoin(storageDir, 'screenshots');
       this.loadFromDisk();
+      this.loadSessionsFromDisk();
+      this.loadPendingCommandsFromDisk();
     }
   }
 
@@ -583,9 +589,70 @@ export class JsonRepository implements Repository {
     this.persist();
   }
 
+  private loadSessionsFromDisk(): void {
+    if (!this.sessionsFilePath || !existsSync(this.sessionsFilePath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.sessionsFilePath, 'utf-8'));
+      if (!Array.isArray(parsed)) return;
+      const now = Date.now();
+      this.sessions.clear();
+      for (const s of parsed) {
+        if (s && typeof s.id === 'string' && typeof s.expires_at === 'number' && s.expires_at >= now) {
+          this.sessions.set(s.id, s);
+        }
+      }
+    } catch (err) {
+      console.warn('[S1-3] Gagal memuat sessions.json, memulai dengan sesi kosong:', err);
+    }
+  }
+
+  private persistSessions(): void {
+    if (!this.sessionsFilePath || !this.storageDir || this.closed) return;
+    const now = Date.now();
+    const active: Session[] = [];
+    for (const [id, s] of this.sessions.entries()) {
+      if (s.expires_at < now) {
+        this.sessions.delete(id);
+      } else {
+        active.push(s);
+      }
+    }
+    const bytes = Buffer.from(JSON.stringify(active, null, 2), 'utf-8');
+    writeAtomicSecureBytes(this.sessionsFilePath, bytes, this.storageDir);
+  }
+
+  private loadPendingCommandsFromDisk(): void {
+    if (!this.pendingCommandsFilePath || !existsSync(this.pendingCommandsFilePath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.pendingCommandsFilePath, 'utf-8'));
+      if (!Array.isArray(parsed)) return;
+      this.pendingCommands.clear();
+      for (const c of parsed) {
+        if (c && typeof c.id === 'string' && !c.delivered_at) {
+          this.pendingCommands.set(c.id, c);
+        }
+      }
+    } catch (err) {
+      console.warn('[S1-3] Gagal memuat pending-commands.json, memulai dengan antrean kosong:', err);
+    }
+  }
+
+  private persistPendingCommands(): void {
+    if (!this.pendingCommandsFilePath || !this.storageDir || this.closed) return;
+    const undelivered: PendingCommand[] = [];
+    for (const c of this.pendingCommands.values()) {
+      if (!c.delivered_at) {
+        undelivered.push(c);
+      }
+    }
+    const bytes = Buffer.from(JSON.stringify(undelivered, null, 2), 'utf-8');
+    writeAtomicSecureBytes(this.pendingCommandsFilePath, bytes, this.storageDir);
+  }
+
   // Sessions
   createSession(session: Session): void {
     this.sessions.set(session.id, session);
+    this.persistSessions();
   }
 
   getSession(id: string): Session | undefined {
@@ -593,13 +660,40 @@ export class JsonRepository implements Repository {
     if (!s) return undefined;
     if (s.expires_at < Date.now()) {
       this.sessions.delete(id);
+      this.persistSessions();
       return undefined;
     }
     return s;
   }
 
+  listSessions(): Session[] {
+    const now = Date.now();
+    const list: Session[] = [];
+    for (const s of this.sessions.values()) {
+      if (s.expires_at >= now) {
+        list.push(s);
+      }
+    }
+    return list;
+  }
+
   deleteSession(id: string): void {
     this.sessions.delete(id);
+    this.persistSessions();
+  }
+
+  cleanExpiredSessions(): void {
+    const now = Date.now();
+    let changed = false;
+    for (const [id, s] of this.sessions.entries()) {
+      if (s.expires_at < now) {
+        this.sessions.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persistSessions();
+    }
   }
 
   // Screens
@@ -846,6 +940,7 @@ export class JsonRepository implements Repository {
   // Pending Commands
   savePendingCommand(cmd: PendingCommand): void {
     this.pendingCommands.set(cmd.id, cmd);
+    this.persistPendingCommands();
   }
 
   getPendingCommandsForDevice(deviceId: string): PendingCommand[] {
@@ -858,10 +953,21 @@ export class JsonRepository implements Repository {
     return list;
   }
 
+  listPendingCommands(): PendingCommand[] {
+    const list: PendingCommand[] = [];
+    for (const c of this.pendingCommands.values()) {
+      if (!c.delivered_at) {
+        list.push(c);
+      }
+    }
+    return list;
+  }
+
   markCommandDelivered(id: string): void {
     const c = this.pendingCommands.get(id);
     if (c) {
       c.delivered_at = Date.now();
+      this.persistPendingCommands();
     }
   }
 }

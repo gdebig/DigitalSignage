@@ -66,7 +66,9 @@ export interface Repository {
   // Sessions
   createSession(session: Session): MaybePromise<void>;
   getSession(id: string): MaybePromise<Session | undefined>;
+  listSessions(): MaybePromise<Session[]>;
   deleteSession(id: string): MaybePromise<void>;
+  cleanExpiredSessions(): MaybePromise<void>;
 
   // Screens
   getScreenById(id: string): MaybePromise<Screen | undefined>;
@@ -131,5 +133,6 @@ export interface Repository {
   // Pending Commands
   savePendingCommand(cmd: PendingCommand): MaybePromise<void>;
   getPendingCommandsForDevice(deviceId: string): MaybePromise<PendingCommand[]>;
+  listPendingCommands(): MaybePromise<PendingCommand[]>;
   markCommandDelivered(id: string): MaybePromise<void>;
 }

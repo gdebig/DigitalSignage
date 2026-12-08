@@ -638,8 +638,18 @@ export class PgRepository implements Repository {
     return session;
   }
 
+  async listSessions(): Promise<Session[]> {
+    const res = await this.q.query('SELECT * FROM sessions');
+    const now = Date.now();
+    return res.rows.map((r) => this.mapSession(r)).filter((s) => s.expires_at >= now);
+  }
+
   async deleteSession(id: string): Promise<void> {
     await this.q.query('DELETE FROM sessions WHERE id = $1', [id]);
+  }
+
+  async cleanExpiredSessions(): Promise<void> {
+    await this.q.query('DELETE FROM sessions WHERE expires_at < $1', [Date.now()]);
   }
 
   // ---- Screens ----
@@ -1087,6 +1097,13 @@ export class PgRepository implements Repository {
     const res = await this.q.query(
       'SELECT * FROM pending_commands WHERE device_id = $1 AND delivered_at IS NULL ORDER BY created_at ASC',
       [deviceId]
+    );
+    return res.rows.map((r) => this.mapPendingCommand(r));
+  }
+
+  async listPendingCommands(): Promise<PendingCommand[]> {
+    const res = await this.q.query(
+      'SELECT * FROM pending_commands WHERE delivered_at IS NULL ORDER BY created_at ASC'
     );
     return res.rows.map((r) => this.mapPendingCommand(r));
   }

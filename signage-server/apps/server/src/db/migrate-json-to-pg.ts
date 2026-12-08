@@ -6,6 +6,7 @@ import { PgRepository } from './pg-repository.js';
 
 export interface MigrationSummary {
   users: number;
+  sessions: number;
   groups: number;
   playlists: number;
   screens: number;
@@ -16,6 +17,7 @@ export interface MigrationSummary {
   auditLogs: number;
   events: number;
   proofOfPlay: number;
+  pendingCommands: number;
 }
 
 /**
@@ -33,6 +35,7 @@ export async function migrateJsonToPg(
     await target.init();
 
     const users = jsonRepo.listUsers();
+    const sessions = jsonRepo.listSessions();
     const groups = jsonRepo.listGroups();
     const playlists = jsonRepo.listPlaylists();
     const screens = jsonRepo.listScreens();
@@ -43,9 +46,11 @@ export async function migrateJsonToPg(
     const auditLogs = jsonRepo.listAudit();
     const events = jsonRepo.listEvents();
     const proofOfPlay = jsonRepo.listProofOfPlay();
+    const pendingCommands = jsonRepo.listPendingCommands();
 
     await target.withTransaction(async (tx) => {
       for (const u of users) await tx.saveUser(u);
+      for (const s of sessions) await tx.createSession(s);
       for (const g of groups) await tx.saveGroup(g);
       for (const p of playlists) await tx.savePlaylist(p);
       for (const m of media) await tx.saveMedia(m);
@@ -56,10 +61,12 @@ export async function migrateJsonToPg(
       for (const a of auditLogs) await tx.saveAudit(a);
       for (const ev of events) await tx.saveEvent(ev);
       for (const pop of proofOfPlay) await tx.saveProofOfPlay(pop);
+      for (const cmd of pendingCommands) await tx.savePendingCommand(cmd);
     });
 
     return {
       users: users.length,
+      sessions: sessions.length,
       groups: groups.length,
       playlists: playlists.length,
       screens: screens.length,
@@ -69,7 +76,8 @@ export async function migrateJsonToPg(
       signingKeys: signingKeys.length,
       auditLogs: auditLogs.length,
       events: events.length,
-      proofOfPlay: proofOfPlay.length
+      proofOfPlay: proofOfPlay.length,
+      pendingCommands: pendingCommands.length
     };
   } finally {
     if (ownsSource) {
