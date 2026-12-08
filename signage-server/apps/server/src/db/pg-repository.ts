@@ -464,6 +464,7 @@ export class PgRepository implements Repository {
       root_item_id: row.root_item_id ?? null,
       last_screenshot_path: row.last_screenshot_path ?? null,
       last_screenshot_at: toOptNum(row.last_screenshot_at),
+      diagnostics: row.diagnostics ? parseJson(row.diagnostics, null) : null,
       created_at: toNum(row.created_at)
     };
   }
@@ -680,8 +681,8 @@ export class PgRepository implements Repository {
       `INSERT INTO screens (
          id, name, group_id, group_key, playlist_id, orientation, timezone, critical,
          device_id, status, last_heartbeat_at, capabilities, pin_verifier, policy,
-         root_item_id, last_screenshot_path, last_screenshot_at, created_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+         root_item_id, last_screenshot_path, last_screenshot_at, diagnostics, created_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
        ON CONFLICT (id) DO UPDATE SET
          name = EXCLUDED.name,
          group_id = EXCLUDED.group_id,
@@ -699,6 +700,7 @@ export class PgRepository implements Repository {
          root_item_id = EXCLUDED.root_item_id,
          last_screenshot_path = EXCLUDED.last_screenshot_path,
          last_screenshot_at = EXCLUDED.last_screenshot_at,
+         diagnostics = EXCLUDED.diagnostics,
          created_at = EXCLUDED.created_at`,
       [
         screen.id,
@@ -718,6 +720,7 @@ export class PgRepository implements Repository {
         screen.root_item_id ?? null,
         screen.last_screenshot_path ?? null,
         screen.last_screenshot_at ?? null,
+        screen.diagnostics ? JSON.stringify(screen.diagnostics) : null,
         screen.created_at
       ]
     );

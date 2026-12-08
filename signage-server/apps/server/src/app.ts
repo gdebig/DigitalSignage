@@ -47,6 +47,11 @@ import {
 } from './security/csrf.js';
 import { validateProductionSecrets } from './security/secrets.js';
 import { PairingRateLimiter } from './security/rate-limit.js';
+import {
+  enrichScreensWithDiagnostics,
+  enrichScreenWithDiagnostics,
+  mergeScreenTelemetry
+} from './screens/diagnostics.js';
 import { registerSecurityHeaders } from './security/headers.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
@@ -894,14 +899,17 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       return reply.send(stream);
     });
 
-    // Node status update
+    // Node status update (S1-8: simpan juga telemetri disk, suhu, error_count, failed_assets)
     playerRoutes.post('/api/v1/player/status', async (req, reply) => {
       const device = (req as any).device;
       const screen = await db.getScreenByDeviceId(device.id);
-      const body = req.body as any;
-      if (screen && body.state) {
-        screen.status = body.state;
+      const body = (req.body as any) || {};
+      if (screen) {
+        if (body.state) {
+          screen.status = body.state;
+        }
         screen.last_heartbeat_at = Date.now();
+        screen.diagnostics = mergeScreenTelemetry(screen.diagnostics, body);
         await db.saveScreen(screen);
       }
       return { ok: true };
@@ -981,10 +989,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     }
   };
 
-  // Screens CRUD (SV-02 + per-group authorization)
+  // Screens CRUD (SV-02 + per-group authorization + S1-8 diagnostics enrichment)
   app.get('/api/v1/screens', async (req) => {
     const user = getAuthUser(req)!;
-    return (await db.listScreens()).filter((s) => canAccessScreen(user, s));
+    const accessible = (await db.listScreens()).filter((s) => canAccessScreen(user, s));
+    return await enrichScreensWithDiagnostics(db, accessible);
   });
 
   app.post('/api/v1/screens', async (req) => {
@@ -1019,7 +1028,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(403).send({ error: 'Akses ditolak: layar berada di luar grup izin Anda', code: 'forbidden' });
       return;
     }
-    return screen;
+    return await enrichScreenWithDiagnostics(db, screen);
   });
 
   app.get('/api/v1/screens/:id/screenshot', async (req, reply) => {

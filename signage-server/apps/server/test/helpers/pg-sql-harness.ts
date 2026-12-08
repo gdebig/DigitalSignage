@@ -181,6 +181,10 @@ export function createInMemoryPgPool(): PgPoolLike {
       return { rows: [], rowCount: 0 };
     }
 
+    if (/^ALTER\s+TABLE\s+/i.test(sql)) {
+      return { rows: [], rowCount: 0 };
+    }
+
     m = /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/i.exec(sql);
     if (m) {
       const table = m[1];

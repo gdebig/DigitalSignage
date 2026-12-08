@@ -1,5 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch, setCsrfToken } from './api/client.ts';
+import {
+  formatDiskSpace,
+  formatTemperature,
+  getDiagnosticBadge,
+  isHighTemp,
+  isLowDisk,
+  type ScreenDiagnostics
+} from './diagnostics.ts';
 
 interface User {
   id: string;
@@ -43,7 +51,9 @@ interface Screen {
   orientation: string;
   status: string;
   last_heartbeat_at?: number;
+  last_screenshot_at?: number | null;
   device_id?: string;
+  diagnostics?: ScreenDiagnostics | null;
 }
 
 interface MediaItem {
@@ -533,16 +543,52 @@ export default function App() {
     }
   }
 
+  async function handleViewSavedScreenshot(screenId: string, screenName: string) {
+    setScreenshotData({ screenName, imageUrl: null, capturedAt: null, loading: true, error: null });
+    setScreenshotModalOpen(true);
+
+    try {
+      const res = await apiFetch(`/api/v1/screens/${screenId}/screenshot`);
+      if (res && res.screenshot) {
+        setScreenshotData({
+          screenName,
+          imageUrl: res.screenshot,
+          capturedAt: res.captured_at || null,
+          loading: false,
+          error: null
+        });
+      } else {
+        setScreenshotData({
+          screenName,
+          imageUrl: null,
+          capturedAt: null,
+          loading: false,
+          error: 'Belum ada berkas tangkapan layar tersimpan untuk layar ini.'
+        });
+      }
+    } catch (err: any) {
+      setScreenshotData({
+        screenName,
+        imageUrl: null,
+        capturedAt: null,
+        loading: false,
+        error: `Gagal memuat tangkapan layar tersimpan: ${err.message}`
+      });
+    }
+  }
+
   async function handleTakeScreenshot(screenId: string, screenName: string) {
     setScreenshotData({ screenName, imageUrl: null, capturedAt: null, loading: true, error: null });
     setScreenshotModalOpen(true);
 
     try {
-      // 1. Get initial screenshot timestamp to detect new capture without clock skew
+      // 1. Get initial screenshot timestamp & cached file screenshot to detect new capture without clock skew
       let initialCapturedAt: number | null = null;
+      let initialImageUrl: string | null = null;
       try {
         const initialRes = await apiFetch(`/api/v1/screens/${screenId}/screenshot`);
         initialCapturedAt = initialRes?.captured_at || null;
+        initialImageUrl = initialRes?.screenshot || null;
       } catch {}
 
       // 2. Send command to screen
@@ -554,10 +600,12 @@ export default function App() {
       if (!cmdRes.sent) {
         setScreenshotData({
           screenName,
-          imageUrl: null,
-          capturedAt: null,
+          imageUrl: initialImageUrl,
+          capturedAt: initialCapturedAt,
           loading: false,
-          error: `Layar saat ini tidak terhubung langsung ke WebSocket (status: ${cmdRes.screen_status || 'offline'}). Pastikan player pada http://localhost:5174 sedang aktif dan terhubung ke server.`
+          error: initialImageUrl
+            ? `Layar tidak terhubung langsung (status: ${cmdRes.screen_status || 'offline'}). Menampilkan tangkapan layar terakhir dari berkas.`
+            : `Layar saat ini tidak terhubung langsung ke WebSocket/SSE (status: ${cmdRes.screen_status || 'offline'}) dan belum ada berkas screenshot tersimpan.`
         });
         return;
       }
@@ -1144,10 +1192,16 @@ export default function App() {
                   const directPl = playlists.find((p) => p.id === screen.playlist_id);
                   const groupPl = grp && grp.playlist_id ? playlists.find((p) => p.id === grp.playlist_id) : undefined;
                   const activePlName = directPl ? `${directPl.name} (Khusus Layar)` : groupPl ? `${groupPl.name} (Dari Kelompok)` : 'Semua Media Default';
+                  const diag = screen.diagnostics;
+                  const badge = getDiagnosticBadge(screen);
+                  const errorCount = diag?.error_count ?? 0;
+                  const diskLow = isLowDisk(diag?.free_bytes);
+                  const tempHigh = isHighTemp(diag?.temp_c);
+                  const hasSavedScreenshot = Boolean(diag?.has_screenshot || screen.last_screenshot_at);
 
                   return (
                     <div key={screen.id} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', padding: '1.25rem', display: 'flex', flexDirection: 'column' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem', gap: '0.5rem' }}>
                         <div>
                           <strong style={{ fontSize: '1.1rem', color: '#f8fafc' }}>{screen.name}</strong>
                           <div style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '0.2rem' }}>
@@ -1155,20 +1209,38 @@ export default function App() {
                           </div>
                         </div>
                         <span
+                          title={badge.description}
                           style={{
                             padding: '0.25rem 0.6rem',
                             borderRadius: '4px',
                             fontSize: '0.75rem',
                             fontWeight: 'bold',
-                            background: screen.status === 'playing' ? '#15803d' : screen.status === 'locked' ? '#b45309' : '#b91c1c',
-                            color: '#fff'
+                            background: badge.background,
+                            color: '#fff',
+                            whiteSpace: 'nowrap'
                           }}
                         >
-                          {screen.status.toUpperCase()}
+                          {badge.label}
                         </span>
                       </div>
 
-                      <div style={{ background: '#0f172a', padding: '0.75rem', borderRadius: '6px', fontSize: '0.85rem', marginBottom: '1rem', border: '1px solid #1e293b' }}>
+                      {(badge.code === 'revoked' || badge.code === 'identity_unknown' || badge.code === 'degraded') && (
+                        <div
+                          style={{
+                            marginBottom: '0.75rem',
+                            padding: '0.55rem 0.75rem',
+                            borderRadius: '6px',
+                            fontSize: '0.8rem',
+                            background: badge.code === 'degraded' ? 'rgba(180,83,9,0.2)' : 'rgba(153,27,27,0.25)',
+                            border: `1px solid ${badge.code === 'degraded' ? '#d97706' : '#ef4444'}`,
+                            color: '#fef3c7'
+                          }}
+                        >
+                          <strong>Diagnosis ({badge.code}):</strong> {badge.description}
+                        </div>
+                      )}
+
+                      <div style={{ background: '#0f172a', padding: '0.75rem', borderRadius: '6px', fontSize: '0.85rem', marginBottom: '0.75rem', border: '1px solid #1e293b' }}>
                         <div style={{ marginBottom: '0.4rem' }}>
                           <span style={{ color: '#94a3b8' }}>Kelompok: </span>
                           <strong>{grp ? grp.name : '— Tanpa Kelompok —'}</strong>
@@ -1188,6 +1260,40 @@ export default function App() {
                           <span style={{ fontFamily: 'monospace' }}>
                             {screen.device_id ? `${screen.device_id.slice(0, 12)}...` : 'Belum dipasangkan'}
                           </span>
+                        </div>
+                      </div>
+
+                      {/* S1-8: Panel Diagnosis Perangkat (ruang disk, suhu, error_count, screenshot berkas) */}
+                      <div
+                        style={{
+                          background: '#090d16',
+                          padding: '0.65rem 0.75rem',
+                          borderRadius: '6px',
+                          fontSize: '0.8rem',
+                          marginBottom: '1rem',
+                          border: '1px solid #334155',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                          gap: '0.5rem'
+                        }}
+                      >
+                        <div>
+                          <div style={{ color: '#64748b', fontSize: '0.7rem' }}>Ruang Disk</div>
+                          <div style={{ fontWeight: 'bold', color: diskLow ? '#f87171' : '#e2e8f0' }}>
+                            {formatDiskSpace(diag?.free_bytes)}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748b', fontSize: '0.7rem' }}>Suhu</div>
+                          <div style={{ fontWeight: 'bold', color: tempHigh ? '#f87171' : '#e2e8f0' }}>
+                            {formatTemperature(diag?.temp_c)}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748b', fontSize: '0.7rem' }}>Error Count</div>
+                          <div style={{ fontWeight: 'bold', color: errorCount > 0 ? '#fbbf24' : '#4ade80' }}>
+                            {errorCount}
+                          </div>
                         </div>
                       </div>
 
@@ -1215,6 +1321,15 @@ export default function App() {
                             >
                               📸 Screenshot
                             </button>
+                            {hasSavedScreenshot && (
+                              <button
+                                onClick={() => handleViewSavedScreenshot(screen.id, screen.name)}
+                                style={{ padding: '0.35rem 0.6rem', background: '#1e3a8a', color: '#e0f2fe', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}
+                                title="Buka tangkapan layar tersimpan terakhir dari berkas server"
+                              >
+                                🖼️ Berkas
+                              </button>
+                            )}
                             <button
                               onClick={() => handleUnpairScreen(screen.id, screen.name)}
                               style={{ padding: '0.35rem 0.6rem', background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}

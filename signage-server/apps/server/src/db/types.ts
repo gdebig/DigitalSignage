@@ -54,6 +54,34 @@ export interface Playlist {
   updated_at: number;
 }
 
+export type ScreenHealthStatus =
+  | 'healthy'
+  | 'degraded'
+  | 'identity_unknown'
+  | 'revoked'
+  | 'offline';
+
+export type ScreenIdentityStatus = 'ok' | 'identity_unknown' | 'revoked' | 'unpaired';
+
+export interface ScreenDiagnostics {
+  health_status?: ScreenHealthStatus;
+  identity_status?: ScreenIdentityStatus;
+  degraded_reason?: string | null;
+  free_bytes?: number | null;
+  temp_c?: number | null;
+  cpu?: number | null;
+  mem?: number | null;
+  error_count?: number;
+  uptime_s?: number | null;
+  now_playing?: string | null;
+  failed_assets?: string[];
+  app_version?: string | null;
+  manifest_version?: string | null;
+  has_screenshot?: boolean;
+  last_screenshot_at?: number | null;
+  updated_at?: number | null;
+}
+
 export interface Screen {
   id: string;
   name: string;
@@ -73,6 +101,7 @@ export interface Screen {
   last_screenshot?: string | null;
   last_screenshot_path?: string | null;
   last_screenshot_at?: number | null;
+  diagnostics?: ScreenDiagnostics | null;
   created_at: number;
 }
 

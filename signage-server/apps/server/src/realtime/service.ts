@@ -17,6 +17,7 @@ import {
   type EventPayload
 } from '@signage/protocol';
 import { createPublicKey } from 'node:crypto';
+import { mergeScreenTelemetry } from '../screens/diagnostics.js';
 
 export interface ConnectedClient {
   ws: WebSocket;
@@ -343,6 +344,7 @@ export class RealtimeService {
               if (!screen) return;
               screen.status = hb.state;
               screen.last_heartbeat_at = Date.now();
+              screen.diagnostics = mergeScreenTelemetry(screen.diagnostics, hb as any);
               return this.db.saveScreen(screen);
             })
           : undefined;
@@ -373,6 +375,8 @@ export class RealtimeService {
         ? thenMaybe(this.db.getScreenById(client.screenId), (screen) => {
             if (!screen) return;
             screen.status = status.state;
+            screen.last_heartbeat_at = Date.now();
+            screen.diagnostics = mergeScreenTelemetry(screen.diagnostics, status as any);
             return this.db.saveScreen(screen);
           })
         : undefined;

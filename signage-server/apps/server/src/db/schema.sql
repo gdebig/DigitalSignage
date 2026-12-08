@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS screens (
   root_item_id VARCHAR(64),
   last_screenshot_path TEXT,
   last_screenshot_at BIGINT,
+  diagnostics JSONB,
   created_at BIGINT NOT NULL
 );
 
