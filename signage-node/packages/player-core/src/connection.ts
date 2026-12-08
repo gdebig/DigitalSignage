@@ -358,10 +358,8 @@ export class ConnectionManager {
       // Reply ack
       this.sendWsMessage('ack', { server_time: this.clock.getCorrectedTimeMs() }, id);
     } else if (t === 'cmd' || t.startsWith('cmd.')) {
-      if (p?.key && p.key.kid) {
-        this.signer.setServerSigningKeys([p.key]);
-      }
-      const { key, ...cleanPayload } = p || {};
+      // N1-5 / ND-05: DILARANG mempercayai p.key yang dikirim di payload perintah; wajib memakai kunci ter-pin!
+      const { key: _ignoredKey, ...cleanPayload } = p || {};
       const cmdPayload = { ...cleanPayload, cmd: cleanPayload.cmd || t };
       // Check signature before passing to handler
       if (this.signer.verifyServerCommand(cmdPayload)) {

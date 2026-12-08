@@ -758,7 +758,7 @@ async function bootstrap() {
     activePlayer = player;
 
     if (cfg.serverSigningKeys) {
-      player.signer.setServerSigningKeys(cfg.serverSigningKeys);
+      await player.signer.pinServerSigningKeys(cfg.serverSigningKeys, storage);
     }
 
     let currentRenderedItemId: string | null = null;

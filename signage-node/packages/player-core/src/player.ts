@@ -15,7 +15,7 @@ import { LockManager } from './lock.js';
 import { Renderer } from './renderer.js';
 import type { AuthStatus } from './auth-failure.js';
 import type { AuthStatusDetail } from './sync.js';
-import type { Manifest, ManifestItem, NodeState, PinVerifier } from '@signage/protocol';
+import type { Manifest, ManifestItem, NodeState, PinVerifier, SigningKeyInfo } from '@signage/protocol';
 
 export interface PlayerConfig {
   serverUrl: string;
@@ -23,6 +23,7 @@ export interface PlayerConfig {
   nodeName: string;
   deviceId?: string;
   deviceToken?: string;
+  serverSigningKeys?: SigningKeyInfo[];
   pinVerifier?: PinVerifier | null;
   commandCallbacks?: import('./command.js').CommandCallbacks;
   nowProvider?: () => number;
@@ -55,8 +56,12 @@ export class PlayerCore {
       this.keyStore,
       this.clock,
       this.config.deviceId || 'pending-device',
-      this.config.deviceToken || 'pending-token'
+      this.config.deviceToken || 'pending-token',
+      this.storage
     );
+    if (Array.isArray(this.config.serverSigningKeys) && this.config.serverSigningKeys.length > 0) {
+      this.signer.setServerSigningKeys(this.config.serverSigningKeys);
+    }
 
     this.connection = new ConnectionManager(
       this.net,
@@ -260,6 +265,10 @@ export class PlayerCore {
 
   async start() {
     await this.clock.loadAnchor(this.storage);
+    await this.signer.loadPinnedKeys(this.storage);
+    if (Array.isArray(this.config.serverSigningKeys) && this.config.serverSigningKeys.length > 0) {
+      await this.signer.pinServerSigningKeys(this.config.serverSigningKeys, this.storage);
+    }
     // N0-2 / Kontrak §10.6: bootstrap jam dari GET /healthz sebelum request bertanda tangan pertama
     await this.clock.bootstrapFromHealthz(this.config.serverUrl, this.net, this.storage);
     this.clock.startPeriodicAnchorPersistence(this.storage, 60_000);

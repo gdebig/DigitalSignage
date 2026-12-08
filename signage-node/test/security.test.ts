@@ -439,3 +439,105 @@ describe('SN0-4: Auto-Updater Disabled Until Verified Minisign (NF-08 / ND-17)',
     expect(violations).toEqual([]);
   });
 });
+
+/**
+ * SEC-T34 (N1-5) — Verifikasi Tanda Tangan ES256 Nyata di Semua Mode & Key Pinning (NF-02 / ND-05 / SC-07 / SC-08 / SC-19)
+ */
+describe('SEC-T34 (N1-5): Real ES256 Signature Verification, Key Pinning & Anti-Replay (NF-02 / ND-05)', () => {
+  it('enforces real ES256 verification without return true fallback and rejects self-signed keys, tampered manifests, old serial, wrong audience, expired & replayed commands', async () => {
+    const signerSrc = readFileSync(resolve(process.cwd(), 'packages/player-core/src/signer.ts'), 'utf-8');
+    expect(signerSrc).not.toMatch(/return\s+true\s*;/);
+
+    const { generateKeyPairSync, createPublicKey } = await import('node:crypto');
+    const { signManifestObject, signCommandObject, signP1363 } = await import('../packages/protocol/src/index.js');
+    const { ClockManager, SignerManager } = (await import('../packages/player-core/src/index.js')) as any;
+
+    const srv = generateKeyPairSync('ec', {
+      namedCurve: 'P-256',
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+    });
+    const srvJwk = createPublicKey(srv.publicKey).export({ format: 'jwk' });
+    const evil = generateKeyPairSync('ec', {
+      namedCurve: 'P-256',
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+    });
+    const evilJwk = createPublicKey(evil.publicKey).export({ format: 'jwk' });
+
+    const nowMs = 1_765_000_000_000;
+    const clock = new ClockManager(() => nowMs);
+    const signer = new SignerManager(
+      {
+        getPublicKeyJwk: async () => srvJwk,
+        signP1363: async (d: string | Uint8Array) => signP1363(srv.privateKey, d)
+      },
+      clock,
+      'dev-sec-t34',
+      'tok-sec-t34'
+    );
+    signer.setServerSigningKeys([{ kid: 'srv-main', jwk: srvJwk }]);
+
+    // Self-signed attacker manifest with injected manifest.keys MUST be rejected
+    const baseManifest = {
+      version: 'v1',
+      screen: { name: 'Lobby', orientation: 'landscape' as const, timezone: 'UTC' },
+      root: 'i1',
+      items: { i1: { id: 'i1', type: 'image' as const, priority: 1, duration: 10 } },
+      assets: {},
+      pin_verifier: { alg: 'pbkdf2-sha256' as const, iter: 600000, salt: 's', hash: 'h' },
+      policy: {
+        domain_allowlist: [],
+        heartbeat_s: 30,
+        download_parallel: 2,
+        download_window: null,
+        volume: 80,
+        free_space_min: '10%'
+      }
+    };
+
+    const evilManifest = signManifestObject(
+      evil.privateKey,
+      { ...baseManifest, keys: [{ kid: 'evil-kid', jwk: evilJwk }] },
+      'evil-kid'
+    );
+    expect(signer.verifyServerManifest(evilManifest)).toBe(false);
+
+    // Valid serial=5 accepted, then rollback serial=4 rejected
+    const m5 = signManifestObject(
+      srv.privateKey,
+      { ...baseManifest, serial: 5, keys: [{ kid: 'srv-main', jwk: srvJwk }] } as any,
+      'srv-main'
+    );
+    const m4 = signManifestObject(
+      srv.privateKey,
+      { ...baseManifest, serial: 4, keys: [{ kid: 'srv-main', jwk: srvJwk }] } as any,
+      'srv-main'
+    );
+    expect(signer.verifyServerManifest(m5)).toBe(true);
+    expect(signer.verifyServerManifest(m4)).toBe(false);
+
+    // Command: valid accepted once, replayed rejected, wrong audience rejected, expired rejected
+    const goodCmd = signCommandObject(
+      srv.privateKey,
+      { cmd: 'cmd.reload', command_id: 'c-1', device_id: 'dev-sec-t34', expires_at: nowMs + 60_000 },
+      'srv-main'
+    );
+    expect(signer.verifyServerCommand(goodCmd)).toBe(true);
+    expect(signer.verifyServerCommand(goodCmd)).toBe(false);
+
+    const wrongAud = signCommandObject(
+      srv.privateKey,
+      { cmd: 'cmd.reload', command_id: 'c-2', device_id: 'dev-other', expires_at: nowMs + 60_000 },
+      'srv-main'
+    );
+    expect(signer.verifyServerCommand(wrongAud)).toBe(false);
+
+    const expired = signCommandObject(
+      srv.privateKey,
+      { cmd: 'cmd.reload', command_id: 'c-3', device_id: 'dev-sec-t34', expires_at: nowMs - 5000 },
+      'srv-main'
+    );
+    expect(signer.verifyServerCommand(expired)).toBe(false);
+  });
+});
