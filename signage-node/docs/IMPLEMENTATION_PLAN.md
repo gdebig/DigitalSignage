@@ -211,9 +211,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Buat `packages/player-core/src/provisioning.ts` (`runFirstBootProvisioning`, `buildPairingQrPayload`, `renderPairingQrSvg`), perbarui `packages/player-core/src/sync.ts` untuk aktivasi dini item pertama pada first boot (`activeManifest === null`), ekspor dari `packages/player-core/src/index.ts`, tambahkan `fetchHostProvisioning` di `apps/web/src/adapters/host.ts`, dan hubungkan layar otomatis "Menunggu server" + pairing (kode+QR) + auto-playback di `apps/web/src/main.ts`.
     4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-8`.
 
-- [ ] **N1-9 Profil root read-only (profil A)** (SDD §10.12)
+- [x] **N1-9 Profil root read-only (profil A)** (SDD §10.12)
   - `install-autostart.sh --data-partition` + `--overlay` (terakhir); verifikasi bahwa seluruh penulisan ada di `/var/lib/signage`; mode pemeliharaan (`signage-maintenance on|off`).
   - Selesai bila: T-16 lulus (cabut daya 10× saat unduh/aktivasi; tidak ada korupsi; identitas utuh).
+  - **Rencana singkat N1-9 (2026-12-08):**
+    1. Tulis uji `test/readonly-profile.test.ts` lebih dulu (TDD Red): (a) verifikasi skrip `deploy/linux/signage-maintenance` (`on|off|status`, executable, `bash -n`, auto-off 60 menit ND-02, toggle SSH & state); (b) verifikasi `install-autostart.sh --dry-run --data-partition ... --overlay` memasang `signage-maintenance`, memverifikasi semua jalur tulis di `/var/lib/signage`, dan menempatkan `--overlay` di langkah paling akhir; (c) verifikasi runtime `apps/host` berjalan bersih dengan `webDistDir` berizin read-only (`0555`) dan seluruh penulisan terkungkung di `stateDir`; (d) uji **T-16** simulasi 10× putus daya mendadak saat unduh & aktivasi manifest — tidak ada korupsi, identitas & kunci privat utuh, rollback & resume berjalan bersih.
+    2. Buat `deploy/linux/signage-maintenance` (`chmod +x`) dengan subperintah `on`, `off`, `status`, dan timer auto-off 60 menit (`systemd-run` / fallback).
+    3. Perbarui `deploy/linux/install-autostart.sh` untuk memasang `signage-maintenance`, menambahkan langkah verifikasi seluruh jalur tulis di `/var/lib/signage`, serta menjaga `--overlay` sebagai langkah terakhir sesudah `--data-partition`.
+    4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-9`.
 
 - [ ] **N1-10 Gateway jaringan & TLS pinning** (N1-10, DEC-004/AGENTS #5; `apps/host/src/net.ts`)
   - `Net` adaptor via host: `/__net/*` (REST proksi bertanda tangan oleh host, WS lewat host) dengan verifikator rantai yang hanya menerima CA ber-SHA-256 = `ca_fingerprint`. Halaman tidak lagi memanggil server langsung (CSP `connect-src 'self'`).

@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# N1-9 / SDD §10.12 / ND-02
+# Mode pemeliharaan sementara untuk Digital Signage Node (profil A root read-only).
+# - `signage-maintenance on [--ttl-minutes <N>]`: membuka SSH sementara + menjadwalkan auto-off 60 menit.
+# - `signage-maintenance off`: menutup SSH, membatalkan timer, dan mengembalikan mode ketat read-only.
+# - `signage-maintenance status`: menampilkan status aktif/nonaktif dan waktu kedaluwarsa.
+set -euo pipefail
+
+STATE_DIR="${SIGNAGE_MAINTENANCE_STATE_DIR:-/var/lib/signage/run}"
+STATE_FILE="${STATE_DIR}/maintenance.state"
+SYSTEMCTL_BIN="${SIGNAGE_SYSTEMCTL_BIN:-systemctl}"
+SYSTEMD_RUN_BIN="${SIGNAGE_SYSTEMD_RUN_BIN:-systemd-run}"
+DEFAULT_TTL_MINUTES=60
+TIMER_UNIT="signage-maintenance-autooff"
+
+usage() {
+  cat <<'EOF'
+Penggunaan: signage-maintenance <on|off|status> [opsi]
+
+Perintah:
+  on [--ttl-minutes <N>]   Aktifkan mode pemeliharaan (SSH sementara + auto-off default 60 menit)
+  off                      Nonaktifkan mode pemeliharaan dan tutup SSH segera
+  status                   Tampilkan status mode pemeliharaan saat ini
+EOF
+}
+
+require_root() {
+  if [[ "${SIGNAGE_ALLOW_NON_ROOT_TEST:-0}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "[signage-maintenance] ERROR: Perintah ini harus dijalankan sebagai root (sudo)." >&2
+    exit 1
+  fi
+}
+
+detect_ssh_service() {
+  if [[ -n "${SIGNAGE_SSH_SERVICE:-}" ]]; then
+    printf '%s' "${SIGNAGE_SSH_SERVICE}"
+    return 0
+  fi
+  if [[ -f /lib/systemd/system/sshd.service || -f /usr/lib/systemd/system/sshd.service ]]; then
+    printf 'sshd'
+  else
+    printf 'ssh'
+  fi
+}
+
+cmd_on() {
+  require_root
+  local ttl_minutes="${DEFAULT_TTL_MINUTES}"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ttl-minutes)
+        ttl_minutes="${2:-60}"
+        shift 2
+        ;;
+      --ttl-minutes=*)
+        ttl_minutes="${1#--ttl-minutes=}"
+        shift
+        ;;
+      *)
+        echo "[signage-maintenance] ERROR: Opsi tidak dikenal: $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ ! "$ttl_minutes" =~ ^[0-9]+$ || "$ttl_minutes" -lt 1 || "$ttl_minutes" -gt 240 ]]; then
+    echo "[signage-maintenance] ERROR: --ttl-minutes harus bilangan bulat 1..240 (diterima: ${ttl_minutes})." >&2
+    exit 1
+  fi
+
+  mkdir -p "$STATE_DIR"
+  chmod 0700 "$STATE_DIR" 2>/dev/null || true
+
+  local now_s
+  now_s="$(date +%s)"
+  local expires_s=$((now_s + ttl_minutes * 60))
+  local ssh_svc
+  ssh_svc="$(detect_ssh_service)"
+
+  "$SYSTEMCTL_BIN" start "$ssh_svc" || true
+
+  # Jadwalkan auto-off otomatis (ND-02: default 60 menit)
+  "$SYSTEMCTL_BIN" stop "${TIMER_UNIT}.timer" >/dev/null 2>&1 || true
+  if command -v "$SYSTEMD_RUN_BIN" >/dev/null 2>&1 || [[ -x "$SYSTEMD_RUN_BIN" ]]; then
+    "$SYSTEMD_RUN_BIN" \
+      --unit="$TIMER_UNIT" \
+      --on-active="${ttl_minutes}m" \
+      --description="Signage maintenance auto-off (ND-02)" \
+      "$0" off >/dev/null 2>&1 || true
+  fi
+
+  local tmp_file="${STATE_FILE}.tmp.$$"
+  cat > "$tmp_file" <<EOF
+ACTIVE=1
+STARTED_AT=${now_s}
+EXPIRES_AT=${expires_s}
+TTL_MINUTES=${ttl_minutes}
+SSH_SERVICE=${ssh_svc}
+EOF
+  chmod 0600 "$tmp_file" 2>/dev/null || true
+  mv -f "$tmp_file" "$STATE_FILE"
+
+  printf '[signage-maintenance] Mode pemeliharaan AKTIF (SSH: %s, auto-off dalam %s menit).\n' "$ssh_svc" "$ttl_minutes"
+}
+
+cmd_off() {
+  require_root
+  local ssh_svc
+  ssh_svc="$(detect_ssh_service)"
+
+  if [[ -f "$STATE_FILE" ]]; then
+    local saved_svc
+    saved_svc="$(grep -E '^SSH_SERVICE=' "$STATE_FILE" | head -n1 | cut -d= -f2- || true)"
+    if [[ -n "$saved_svc" ]]; then
+      ssh_svc="$saved_svc"
+    fi
+  fi
+
+  "$SYSTEMCTL_BIN" stop "$ssh_svc" || true
+  "$SYSTEMCTL_BIN" stop "${TIMER_UNIT}.timer" >/dev/null 2>&1 || true
+  rm -f "$STATE_FILE"
+
+  printf '[signage-maintenance] Mode pemeliharaan NONAKTIF (SSH %s ditutup; mode ketat read-only aktif).\n' "$ssh_svc"
+}
+
+cmd_status() {
+  if [[ -f "$STATE_FILE" ]]; then
+    local expires_at
+    expires_at="$(grep -E '^EXPIRES_AT=' "$STATE_FILE" | head -n1 | cut -d= -f2- || echo 0)"
+    local now_s
+    now_s="$(date +%s)"
+    local remaining=$((expires_at - now_s))
+    if [[ "$remaining" -lt 0 ]]; then
+      remaining=0
+    fi
+    printf 'status=active remaining_seconds=%s state_file=%s\n' "$remaining" "$STATE_FILE"
+  else
+    printf 'status=inactive\n'
+  fi
+}
+
+SUBCMD="${1:-}"
+shift || true
+
+case "$SUBCMD" in
+  on)
+    cmd_on "$@"
+    ;;
+  off)
+    cmd_off "$@"
+    ;;
+  status)
+    cmd_status "$@"
+    ;;
+  -h|--help|"")
+    usage
+    [[ -n "$SUBCMD" ]] && exit 0 || exit 1
+    ;;
+  *)
+    echo "[signage-maintenance] ERROR: Subperintah tidak dikenal: $SUBCMD" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

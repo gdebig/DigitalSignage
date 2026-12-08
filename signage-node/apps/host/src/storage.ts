@@ -78,6 +78,21 @@ export function writeAtomicSecureFile(
   }
   chmodSync(tmpPath, 0o600);
   renameSync(tmpPath, filePath);
+
+  // N1-9 / T-16: pastikan penulisan pertama pun langsung memiliki cadangan `.bak` atomik
+  if (options.backup && !existsSync(`${filePath}.bak`)) {
+    const seedBakTmp = `${filePath}.bak.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    const seedFd = openSync(seedBakTmp, 'w', 0o600);
+    try {
+      writeSync(seedFd, buf);
+      fsyncSync(seedFd);
+    } finally {
+      closeSync(seedFd);
+    }
+    chmodSync(seedBakTmp, 0o600);
+    renameSync(seedBakTmp, `${filePath}.bak`);
+  }
+
   fsyncDirectory(dir);
 }
 

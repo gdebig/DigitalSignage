@@ -169,8 +169,10 @@ if [[ -n "$CA_FINGERPRINT" ]]; then
   fi
 fi
 
-log "6. Memasang signage-kiosk.sh, fallback.html, dan unit signage-node.service..."
+log "6. Memasang signage-kiosk.sh, signage-maintenance, fallback.html, dan unit signage-node.service..."
 run_cmd install -m 0755 -o "$SIGNAGE_USER" -g "$SIGNAGE_USER" "${SCRIPT_DIR}/signage-kiosk.sh" "${BIN_DIR}/signage-kiosk.sh"
+run_cmd install -m 0755 -o root -g root "${SCRIPT_DIR}/signage-maintenance" "${BIN_DIR}/signage-maintenance"
+run_cmd install -m 0755 -o root -g root "${SCRIPT_DIR}/signage-maintenance" "/usr/local/sbin/signage-maintenance"
 run_cmd install -m 0644 -o "$SIGNAGE_USER" -g "$SIGNAGE_USER" "${SCRIPT_DIR}/fallback.html" "${OPT_DIR}/fallback.html"
 run_cmd install -m 0644 -o root -g root "${SCRIPT_DIR}/signage-node.service" "$SERVICE_DEST"
 
@@ -212,9 +214,41 @@ EOF
   fi
 fi
 
+log "9. Verifikasi jalur penulisan: memastikan seluruh penulisan berada di ${STATE_DIR}..."
+verify_writable_paths() {
+  local svc_file="${SCRIPT_DIR}/signage-node.service"
+  local env_src="${SCRIPT_DIR}/node.env.example"
+  if [[ "$DRY_RUN" -eq 0 && -f "$SERVICE_DEST" ]]; then
+    svc_file="$SERVICE_DEST"
+  fi
+  if [[ "$DRY_RUN" -eq 0 && -f "$ENV_FILE" ]]; then
+    env_src="$ENV_FILE"
+  fi
+
+  if ! grep -Eq "^ReadWritePaths=${STATE_DIR}$" "$svc_file"; then
+    echo "[install-autostart] ERROR: ReadWritePaths di ${svc_file} wajib tepat ${STATE_DIR}." >&2
+    exit 1
+  fi
+  if ! grep -Eq "^ProtectSystem=strict$" "$svc_file"; then
+    echo "[install-autostart] ERROR: ProtectSystem=strict wajib aktif di ${svc_file}." >&2
+    exit 1
+  fi
+  if ! grep -Eq "^SIGNAGE_STATE_DIR=${STATE_DIR}$" "$env_src"; then
+    echo "[install-autostart] ERROR: SIGNAGE_STATE_DIR di ${env_src} wajib ${STATE_DIR}." >&2
+    exit 1
+  fi
+  if ! grep -Eq "^SIGNAGE_PROFILE_DIR=${STATE_DIR}/" "$env_src"; then
+    echo "[install-autostart] ERROR: SIGNAGE_PROFILE_DIR di ${env_src} wajib di bawah ${STATE_DIR}/." >&2
+    exit 1
+  fi
+  log "Verifikasi jalur penulisan OK: seluruh state & profil Chromium terkungkung di ${STATE_DIR}."
+}
+verify_writable_paths
+
 # Langkah TERAKHIR & TERPISAH (SDD §10.12): aktifkan root read-only overlayfs hanya bila diminta eksplisit
 if [[ "$ENABLE_OVERLAY" -eq 1 ]]; then
-  log "9. [TERAKHIR] Mengaktifkan root read-only overlayfs (profil A, SDD §10.12)..."
+  log "10. [TERAKHIR] Mengaktifkan root read-only overlayfs (profil A, SDD §10.12)..."
+  run_cmd systemctl disable --now ssh >/dev/null 2>&1 || true
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '[DRY-RUN] raspi-config nonint enable_overlayfs (aktifkan root read-only overlay setelah partisi data terverifikasi)\n'
   else
@@ -235,6 +269,7 @@ cat <<EOF
 - Berkas konfigurasi : ${ENV_FILE}
 - Unit systemd       : ${SERVICE_DEST} (enabled)
 - Skrip kiosk        : ${BIN_DIR}/signage-kiosk.sh
+- Mode pemeliharaan  : /usr/local/sbin/signage-maintenance (on|off|status)
 - Mode dry-run       : ${DRY_RUN}
 - Overlay read-only  : ${ENABLE_OVERLAY}
 
