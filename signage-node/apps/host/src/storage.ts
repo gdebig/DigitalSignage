@@ -115,10 +115,13 @@ export function readJsonWithBackup<T>(filePath: string): T | null {
 
 export class HostStateStore {
   private readonly keysDir: string;
+  private readonly manifestsDir: string;
   private readonly privateKeyPath: string;
   private readonly publicKeyPath: string;
   private readonly identityPath: string;
   private readonly kvPath: string;
+  private readonly activeManifestPath: string;
+  private readonly prevManifestPath: string;
 
   private cachedPrivatePem: string | null = null;
   private cachedPublicJwk: JsonWebKey | null = null;
@@ -126,11 +129,15 @@ export class HostStateStore {
   constructor(public readonly stateDir: string) {
     ensureSecureDir(stateDir);
     this.keysDir = join(stateDir, 'keys');
+    this.manifestsDir = join(stateDir, 'manifests');
     ensureSecureDir(this.keysDir);
+    ensureSecureDir(this.manifestsDir);
     this.privateKeyPath = join(this.keysDir, 'device.key');
     this.publicKeyPath = join(this.keysDir, 'device.pub.json');
     this.identityPath = join(stateDir, 'identity.json');
     this.kvPath = join(stateDir, 'kv.json');
+    this.activeManifestPath = join(this.manifestsDir, 'active.json');
+    this.prevManifestPath = join(this.manifestsDir, 'active.prev.json');
   }
 
   private ensureKeyPair(): { privatePem: string; publicJwk: JsonWebKey } {
@@ -243,5 +250,53 @@ export class HostStateStore {
 
   public listKv(): Record<string, string> {
     return this.readKvMap();
+  }
+
+  // ---- N1-4: Manifests atomik (manifests/active.json & manifests/active.prev.json) ----
+  public getActiveManifest(): Record<string, any> | null {
+    return readJsonWithBackup<Record<string, any>>(this.activeManifestPath);
+  }
+
+  public getPrevManifest(): Record<string, any> | null {
+    return readJsonWithBackup<Record<string, any>>(this.prevManifestPath);
+  }
+
+  public setActiveManifest(manifest: Record<string, any>): void {
+    const existing = this.getActiveManifest();
+    if (existing && existing.version !== manifest.version) {
+      writeAtomicSecureFile(this.prevManifestPath, JSON.stringify(existing, null, 2), {
+        backup: true
+      });
+    }
+    writeAtomicSecureFile(this.activeManifestPath, JSON.stringify(manifest, null, 2), {
+      backup: true
+    });
+  }
+
+  public setPrevManifest(manifest: Record<string, any>): void {
+    writeAtomicSecureFile(this.prevManifestPath, JSON.stringify(manifest, null, 2), {
+      backup: true
+    });
+  }
+
+  public deleteActiveManifest(): void {
+    for (const p of [this.activeManifestPath, `${this.activeManifestPath}.bak`]) {
+      if (existsSync(p)) rmSync(p, { force: true });
+    }
+  }
+
+  public deletePrevManifest(): void {
+    for (const p of [this.prevManifestPath, `${this.prevManifestPath}.bak`]) {
+      if (existsSync(p)) rmSync(p, { force: true });
+    }
+  }
+
+  public rollbackManifest(): Record<string, any> | null {
+    const prev = this.getPrevManifest();
+    if (!prev) return null;
+    writeAtomicSecureFile(this.activeManifestPath, JSON.stringify(prev, null, 2), {
+      backup: true
+    });
+    return prev;
   }
 }

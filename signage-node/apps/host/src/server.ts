@@ -283,6 +283,75 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
           return;
         }
 
+        // N1-4: Manifest atomik (manifests/active.json & manifests/active.prev.json)
+        if (pathname === '/__state/manifests/active') {
+          if (method === 'GET') {
+            sendJson(res, 200, { manifest: store.getActiveManifest() });
+            return;
+          }
+          if (method === 'PUT') {
+            const raw = await readRequestBody(req);
+            const parsed = JSON.parse(raw || '{}');
+            const manifestObj =
+              parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, 'manifest')
+                ? parsed.manifest
+                : parsed;
+            if (!manifestObj || typeof manifestObj !== 'object' || Array.isArray(manifestObj)) {
+              sendJson(res, 400, { error: 'Manifest payload harus berupa objek JSON' });
+              return;
+            }
+            store.setActiveManifest(manifestObj);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          if (method === 'DELETE') {
+            store.deleteActiveManifest();
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          sendJson(res, 405, { error: 'Method not allowed' });
+          return;
+        }
+
+        if (pathname === '/__state/manifests/prev') {
+          if (method === 'GET') {
+            sendJson(res, 200, { manifest: store.getPrevManifest() });
+            return;
+          }
+          if (method === 'PUT') {
+            const raw = await readRequestBody(req);
+            const parsed = JSON.parse(raw || '{}');
+            const manifestObj =
+              parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, 'manifest')
+                ? parsed.manifest
+                : parsed;
+            if (!manifestObj || typeof manifestObj !== 'object' || Array.isArray(manifestObj)) {
+              sendJson(res, 400, { error: 'Manifest payload harus berupa objek JSON' });
+              return;
+            }
+            store.setPrevManifest(manifestObj);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          if (method === 'DELETE') {
+            store.deletePrevManifest();
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          sendJson(res, 405, { error: 'Method not allowed' });
+          return;
+        }
+
+        if (pathname === '/__state/manifests/rollback' && method === 'POST') {
+          const restored = store.rollbackManifest();
+          if (!restored) {
+            sendJson(res, 404, { error: 'Manifest sebelumnya tidak tersedia untuk rollback' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, manifest: restored });
+          return;
+        }
+
         if (pathname.startsWith('/__state/kv/')) {
           const encodedKey = pathname.slice('/__state/kv/'.length);
           const key = decodeURIComponent(encodedKey);

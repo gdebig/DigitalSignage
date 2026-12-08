@@ -19,6 +19,8 @@ export interface LocalStorageLike {
 
 const IDENTITY_KEY = 'player_config';
 const LEGACY_KEYPAIR_KEY = 'device_key_pair_jwk';
+const ACTIVE_MANIFEST_KEY = 'active_manifest';
+const PREV_MANIFEST_KEY = 'active_manifest_prev';
 
 function getDefaultFetch(): typeof fetch {
   if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
@@ -192,6 +194,22 @@ export class HostStorageAdapter implements StorageAdapter {
       return typeof data.identity === 'string' ? data.identity : JSON.stringify(data.identity);
     }
 
+    if (key === ACTIVE_MANIFEST_KEY || key === PREV_MANIFEST_KEY) {
+      const slot = key === ACTIVE_MANIFEST_KEY ? 'active' : 'prev';
+      const res = await this.fetchFn(`${this.baseUrl}/__state/manifests/${slot}`, {
+        method: 'GET',
+        headers: buildHostHeaders(this.hostToken)
+      });
+      if (!res.ok) {
+        throw new Error(`Host GET /__state/manifests/${slot} gagal (HTTP ${res.status})`);
+      }
+      const data = await res.json();
+      if (!data || data.manifest === null || data.manifest === undefined) {
+        return null;
+      }
+      return typeof data.manifest === 'string' ? data.manifest : JSON.stringify(data.manifest);
+    }
+
     const res = await this.fetchFn(`${this.baseUrl}/__state/kv/${encodeURIComponent(key)}`, {
       method: 'GET',
       headers: buildHostHeaders(this.hostToken)
@@ -222,6 +240,20 @@ export class HostStorageAdapter implements StorageAdapter {
       return;
     }
 
+    if (key === ACTIVE_MANIFEST_KEY || key === PREV_MANIFEST_KEY) {
+      const slot = key === ACTIVE_MANIFEST_KEY ? 'active' : 'prev';
+      const parsed = JSON.parse(value);
+      const res = await this.fetchFn(`${this.baseUrl}/__state/manifests/${slot}`, {
+        method: 'PUT',
+        headers: buildHostHeaders(this.hostToken, 'application/json'),
+        body: JSON.stringify({ manifest: parsed })
+      });
+      if (!res.ok) {
+        throw new Error(`Host PUT /__state/manifests/${slot} gagal (HTTP ${res.status})`);
+      }
+      return;
+    }
+
     const res = await this.fetchFn(`${this.baseUrl}/__state/kv/${encodeURIComponent(key)}`, {
       method: 'PUT',
       headers: buildHostHeaders(this.hostToken, 'application/json'),
@@ -236,7 +268,11 @@ export class HostStorageAdapter implements StorageAdapter {
     const url =
       key === IDENTITY_KEY
         ? `${this.baseUrl}/__state/identity`
-        : `${this.baseUrl}/__state/kv/${encodeURIComponent(key)}`;
+        : key === ACTIVE_MANIFEST_KEY
+          ? `${this.baseUrl}/__state/manifests/active`
+          : key === PREV_MANIFEST_KEY
+            ? `${this.baseUrl}/__state/manifests/prev`
+            : `${this.baseUrl}/__state/kv/${encodeURIComponent(key)}`;
     const res = await this.fetchFn(url, {
       method: 'DELETE',
       headers: buildHostHeaders(this.hostToken)

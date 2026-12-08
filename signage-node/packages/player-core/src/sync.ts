@@ -19,12 +19,16 @@ export const IDENTITY_UNKNOWN_MAX_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 jam (Ko
 export const DOWNLOAD_CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MiB per potongan Range (N1-3)
 export const DEFAULT_CHUNK_MAX_RETRIES = 3;
 export const DEFAULT_CHUNK_RETRY_BASE_MS = 500;
+export const DEFAULT_ASSET_MAX_ATTEMPTS = 3;
 const GC_UNREFERENCED_STORAGE_KEY = 'asset_gc_unreferenced';
+const ACTIVE_MANIFEST_STORAGE_KEY = 'active_manifest';
+const PREV_MANIFEST_STORAGE_KEY = 'active_manifest_prev';
 
 export interface SyncEngineOptions {
   chunkSizeBytes?: number;
   chunkMaxRetries?: number;
   chunkRetryBaseMs?: number;
+  assetMaxAttempts?: number;
   gcGracePeriodMs?: number;
 }
 
@@ -44,6 +48,7 @@ export interface SyncEvents {
 
 export class SyncEngine {
   private activeManifest: Manifest | null = null;
+  private persistedSignedManifest: Manifest | null = null;
   private currentEtag: string | null = null;
   private downloading = false;
   private authStatus: AuthStatus = 'OK';
@@ -57,6 +62,7 @@ export class SyncEngine {
   private readonly chunkSizeBytes: number;
   private readonly chunkMaxRetries: number;
   private readonly chunkRetryBaseMs: number;
+  private readonly assetMaxAttempts: number;
   private readonly gcGracePeriodMs: number;
 
   constructor(
@@ -72,22 +78,57 @@ export class SyncEngine {
     this.chunkSizeBytes = options.chunkSizeBytes ?? DOWNLOAD_CHUNK_SIZE_BYTES;
     this.chunkMaxRetries = options.chunkMaxRetries ?? DEFAULT_CHUNK_MAX_RETRIES;
     this.chunkRetryBaseMs = options.chunkRetryBaseMs ?? DEFAULT_CHUNK_RETRY_BASE_MS;
+    this.assetMaxAttempts = Math.max(1, options.assetMaxAttempts ?? DEFAULT_ASSET_MAX_ATTEMPTS);
     this.gcGracePeriodMs = options.gcGracePeriodMs ?? ASSET_GC_GRACE_PERIOD_HOURS * 3600 * 1000;
   }
 
-  async init() {
-    // Load last valid manifest from local storage (offline-first requirement)
-    const saved = await this.storage.getItem('active_manifest');
-    if (saved) {
-      try {
-        const manifest: Manifest = JSON.parse(saved);
-        if (this.signer.verifyServerManifest(manifest)) {
-          this.activeManifest = manifest;
-          this.currentEtag = `W/"${manifest.version}"`;
-          this.events.onManifestActivated?.(manifest);
-        }
-      } catch {}
+  private parseAndVerifyManifest(raw: string | null): Manifest | null {
+    if (!raw) return null;
+    try {
+      const manifest: Manifest = JSON.parse(raw);
+      if (this.signer.verifyServerManifest(manifest)) {
+        return manifest;
+      }
+    } catch {
+      // korup atau tidak valid
     }
+    return null;
+  }
+
+  async init() {
+    // N1-4: Muat active_manifest; bila rusak/korup/tanda tangan gagal -> rollback otomatis ke active_manifest_prev
+    const activeRaw = await this.storage.getItem(ACTIVE_MANIFEST_STORAGE_KEY);
+    const active = this.parseAndVerifyManifest(activeRaw);
+    if (active) {
+      this.persistedSignedManifest = active;
+      this.activeManifest = active;
+      this.currentEtag = `W/"${active.version}"`;
+      this.events.onManifestActivated?.(active);
+      return;
+    }
+
+    const prevRaw = await this.storage.getItem(PREV_MANIFEST_STORAGE_KEY);
+    const prev = this.parseAndVerifyManifest(prevRaw);
+    if (prev) {
+      await this.storage.setItem(ACTIVE_MANIFEST_STORAGE_KEY, JSON.stringify(prev));
+      this.persistedSignedManifest = prev;
+      this.activeManifest = prev;
+      this.currentEtag = `W/"${prev.version}"`;
+      this.events.onManifestActivated?.(prev);
+    }
+  }
+
+  async rollbackToPreviousManifest(): Promise<boolean> {
+    const prevRaw = await this.storage.getItem(PREV_MANIFEST_STORAGE_KEY);
+    const prev = this.parseAndVerifyManifest(prevRaw);
+    if (!prev) return false;
+
+    await this.storage.setItem(ACTIVE_MANIFEST_STORAGE_KEY, JSON.stringify(prev));
+    this.persistedSignedManifest = prev;
+    this.activeManifest = prev;
+    this.currentEtag = `W/"${prev.version}"`;
+    this.events.onManifestActivated?.(prev);
+    return true;
   }
 
   getActiveManifest(): Manifest | null {
@@ -298,17 +339,28 @@ export class SyncEngine {
         throw new Error('Manifest signature verification failed; discarded');
       }
 
-      // 2. Diff Assets and Download Missing
-      await this.ensureAssetsDownloaded(manifest);
+      // 2. Diff Assets and Download Missing (N1-4: skip item non-kritis gagal 3x, tahan aktivasi bila item kritis gagal)
+      const manifestToActivate = await this.ensureAssetsDownloaded(manifest);
 
-      // 3. Atomic Activation: Activate only when all assets are complete and verified
-      this.activeManifest = manifest;
+      // 3. Atomic Activation: simpan manifest valid sebelumnya ke active_manifest_prev, lalu tulis active_manifest
+      if (
+        this.persistedSignedManifest &&
+        this.persistedSignedManifest.version !== manifest.version
+      ) {
+        await this.storage.setItem(
+          PREV_MANIFEST_STORAGE_KEY,
+          JSON.stringify(this.persistedSignedManifest)
+        );
+      }
+
+      // Simpan manifest asli bertanda tangan ke disk agar tanda tangan ES256 tetap utuh pada boot ulang
+      await this.storage.setItem(ACTIVE_MANIFEST_STORAGE_KEY, JSON.stringify(manifest));
+      this.persistedSignedManifest = manifest;
+      this.activeManifest = manifestToActivate;
       this.currentEtag = res.headers['etag'] || `W/"${manifest.version}"`;
+      this.events.onManifestActivated?.(manifestToActivate);
 
-      await this.storage.setItem('active_manifest', JSON.stringify(manifest));
-      this.events.onManifestActivated?.(manifest);
-
-      // 4. Run GC on unreferenced assets
+      // 4. Run GC on unreferenced assets (hanya sesudah aktivasi penuh + 24 jam, menjaga prevManifest)
       await this.runAssetGarbageCollection(manifest);
 
       this.downloading = false;
@@ -321,8 +373,23 @@ export class SyncEngine {
     }
   }
 
-  private async ensureAssetsDownloaded(manifest: Manifest) {
-    if (!manifest.assets) return;
+  private async downloadAssetWithAttempts(asset: ManifestAsset): Promise<boolean> {
+    for (let attempt = 1; attempt <= this.assetMaxAttempts; attempt++) {
+      try {
+        await this.downloadAsset(asset);
+        return true;
+      } catch {
+        if (attempt < this.assetMaxAttempts) {
+          const delayMs = this.chunkRetryBaseMs * Math.pow(2, attempt - 1);
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
+    }
+    return false;
+  }
+
+  private async ensureAssetsDownloaded(manifest: Manifest): Promise<Manifest> {
+    if (!manifest.assets) return manifest;
     const uniqueAssets = new Map<string, ManifestAsset>();
     for (const asset of Object.values(manifest.assets)) {
       if (asset.sha256 && !uniqueAssets.has(asset.sha256)) {
@@ -337,6 +404,7 @@ export class SyncEngine {
       }
     }
 
+    const failedShas = new Set<string>();
     const parallelLimit = Math.max(
       1,
       manifest.policy?.download_parallel || DOWNLOAD_PARALLEL_DEFAULT
@@ -350,12 +418,90 @@ export class SyncEngine {
           while (true) {
             const idx = nextIdx++;
             if (idx >= assetsToDownload.length) return;
-            await this.downloadAsset(assetsToDownload[idx]);
+            const asset = assetsToDownload[idx];
+            const ok = await this.downloadAssetWithAttempts(asset);
+            if (!ok) {
+              failedShas.add(asset.sha256);
+            }
           }
         })()
       );
     }
     await Promise.all(workers);
+
+    if (failedShas.size === 0) {
+      return manifest;
+    }
+
+    // Pemetaan aset gagal -> item terdampak
+    const failedAssetIds = new Set<string>();
+    for (const [assetId, asset] of Object.entries(manifest.assets)) {
+      if (failedShas.has(asset.sha256)) {
+        failedAssetIds.add(assetId);
+      }
+    }
+
+    const failedItemIds = new Set<string>();
+    for (const item of Object.values(manifest.items || {})) {
+      if (item.asset_id && failedAssetIds.has(item.asset_id)) {
+        failedItemIds.add(item.id);
+        const isCritical =
+          Boolean(item.meta?.critical) ||
+          item.priority >= 100 ||
+          (item.id === manifest.root && item.type !== 'playlist');
+        if (isCritical) {
+          throw new Error(
+            `Critical item "${item.id}" asset failed after ${this.assetMaxAttempts} attempts; holding manifest activation`
+          );
+        }
+      }
+    }
+
+    if (failedItemIds.size === 0) {
+      throw new Error(`Asset download failed after ${this.assetMaxAttempts} attempts`);
+    }
+
+    const clonedItems: Manifest['items'] = {};
+    for (const [id, item] of Object.entries(manifest.items || {})) {
+      if (item.children && Array.isArray(item.children)) {
+        clonedItems[id] = {
+          ...item,
+          children: item.children.filter((cid) => !failedItemIds.has(cid))
+        };
+      } else {
+        clonedItems[id] = { ...item };
+      }
+    }
+
+    const rootItem = clonedItems[manifest.root];
+    const remainingPlayable = rootItem
+      ? rootItem.type === 'playlist'
+        ? (rootItem.children || []).length
+        : failedItemIds.has(rootItem.id)
+          ? 0
+          : 1
+      : 0;
+
+    if (remainingPlayable === 0) {
+      throw new Error(
+        `All playable items failed asset download after ${this.assetMaxAttempts} attempts; holding activation`
+      );
+    }
+
+    for (const skippedId of failedItemIds) {
+      const item = manifest.items[skippedId];
+      await this.telemetry.recordEvent('entry_skipped', {
+        item_id: skippedId,
+        asset_id: item?.asset_id ?? null,
+        reason: 'asset_download_failed_3x',
+        manifest_version: manifest.version
+      });
+    }
+
+    return {
+      ...manifest,
+      items: clonedItems
+    };
   }
 
   private async fetchRangeChunkWithRetry(
@@ -495,6 +641,18 @@ export class SyncEngine {
 
   private async runAssetGarbageCollection(activeManifest: Manifest) {
     const referencedSha256s = new Set(Object.values(activeManifest.assets || {}).map((a) => a.sha256));
+    // N1-4: Pertahankan pula aset yang direferensikan manifest sebelumnya agar rollback tetap utuh
+    try {
+      const prevRaw = await this.storage.getItem(PREV_MANIFEST_STORAGE_KEY);
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw) as Manifest;
+        for (const a of Object.values(prev.assets || {})) {
+          if (a?.sha256) referencedSha256s.add(a.sha256);
+        }
+      }
+    } catch {
+      // abaikan bila prev korup
+    }
     const allStoredAssets = await this.storage.listAssets();
     const nowMs = this.clock ? this.clock.getCorrectedTimeMs() : Date.now();
 
