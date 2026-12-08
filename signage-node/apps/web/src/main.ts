@@ -5,7 +5,8 @@ import {
   SetupGuard,
   validateSetupInput,
   attachMediaFailureGuard,
-  DEFAULT_MEDIA_LOAD_TIMEOUT_MS
+  DEFAULT_MEDIA_LOAD_TIMEOUT_MS,
+  type DeviceInfoAdapter
 } from '@signage/player-core';
 import { hashSha256Hex, type PinVerifier } from '@signage/protocol';
 import {
@@ -67,8 +68,8 @@ async function bootstrap() {
     ? new HostStorageAdapter({ hostToken: hostShell.hostToken })
     : new WebStorageAdapter();
 
-  const deviceInfo = hostShell.isHost
-    ? new HostDeviceInfoAdapter()
+  const deviceInfo: DeviceInfoAdapter = hostShell.isHost
+    ? new HostDeviceInfoAdapter({ hostToken: hostShell.hostToken })
     : new WebDeviceInfoAdapter();
 
   if (hostShell.isHost) {
@@ -662,6 +663,14 @@ async function bootstrap() {
 
   async function captureScreenshot(): Promise<string | null> {
     try {
+      // N1-7 / NF-07: Prioritaskan tangkapan layar sistem nyata dari host (`POST /__screenshot` -> grim/scrot/import)
+      if (typeof deviceInfo.captureScreenshot === 'function') {
+        const hostShot = await deviceInfo.captureScreenshot();
+        if (hostShot) {
+          return hostShot;
+        }
+      }
+
       const video = displayContent.querySelector('video') as HTMLVideoElement | null;
       if (video && video.videoWidth > 0 && video.videoHeight > 0) {
         try {
@@ -674,7 +683,7 @@ async function bootstrap() {
             return canvas.toDataURL('image/jpeg', 0.85);
           }
         } catch (videoErr) {
-          console.warn('Video drawImage failed, trying image or fallback canvas:', videoErr);
+          console.warn('Video drawImage failed, trying image:', videoErr);
         }
       }
 
@@ -690,35 +699,13 @@ async function bootstrap() {
             return canvas.toDataURL('image/jpeg', 0.85);
           }
         } catch (imgErr) {
-          console.warn('Image drawImage failed, trying fallback canvas:', imgErr);
+          console.warn('Image drawImage failed:', imgErr);
         }
-      }
-
-      const canvas = document.createElement('canvas');
-      canvas.width = 1280;
-      canvas.height = 720;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#090d16';
-        ctx.fillRect(0, 0, 1280, 720);
-        ctx.fillStyle = '#38bdf8';
-        ctx.font = 'bold 36px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('Digital Signage Screen Snapshot', 640, 300);
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '22px sans-serif';
-        ctx.fillText(`Layar: ${savedConfig?.nodeName || 'Aktif'}`, 640, 360);
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '18px sans-serif';
-        ctx.fillText(`Waktu Tangkapan: ${new Date().toLocaleString('id-ID')}`, 640, 400);
-        ctx.fillStyle = '#22c55e';
-        ctx.font = 'bold 16px sans-serif';
-        ctx.fillText('● Status: Layar Aktif & Memutar Konten', 640, 450);
-        return canvas.toDataURL('image/jpeg', 0.85);
       }
     } catch (err) {
       console.warn('Gagal mengambil screenshot:', err);
     }
+    // NF-07: Jangan pernah menggambar kanvas palsu saat tangkapan layar tidak tersedia
     return null;
   }
 

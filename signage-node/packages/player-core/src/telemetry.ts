@@ -39,13 +39,34 @@ export class TelemetryManager {
     private serverUrl: string
   ) {}
 
+  private hasHostEventQueue(): boolean {
+    return (
+      typeof this.storage.enqueueEvent === 'function' &&
+      typeof this.storage.listQueuedEvents === 'function' &&
+      typeof this.storage.ackQueuedEvents === 'function'
+    );
+  }
+
   async init() {
-    // Restore event queue from storage if available
-    const saved = await this.storage.getItem('offline_event_queue');
-    if (saved) {
+    // N1-7: Pulihkan antrean event dari host JSONL (`events/queue.jsonl`) bila tersedia, atau KV storage
+    if (this.hasHostEventQueue()) {
       try {
-        this.eventQueue = JSON.parse(saved);
-      } catch {}
+        const hostItems = await this.storage.listQueuedEvents!();
+        this.eventQueue = hostItems.map((x) => ({
+          id: x.id,
+          payload: x.payload as EventPayload,
+          ts: x.ts
+        }));
+      } catch {
+        this.eventQueue = [];
+      }
+    } else {
+      const saved = await this.storage.getItem('offline_event_queue');
+      if (saved) {
+        try {
+          this.eventQueue = JSON.parse(saved);
+        } catch {}
+      }
     }
     this.scheduleNextHeartbeat();
   }
@@ -85,7 +106,11 @@ export class TelemetryManager {
       this.eventQueue.shift();
     }
 
-    await this.persistQueue();
+    if (this.hasHostEventQueue()) {
+      await this.storage.enqueueEvent!(item);
+    } else {
+      await this.persistQueue();
+    }
 
     // If connected, try flushing queue
     if (this.connection.isConnected()) {
@@ -112,8 +137,18 @@ export class TelemetryManager {
     const freeBytes = await this.deviceInfo.getFreeBytes();
     const cpu = await this.deviceInfo.getCpuUsage();
     const mem = await this.deviceInfo.getMemoryUsage();
+    const tempC =
+      typeof this.deviceInfo.getTemperatureC === 'function'
+        ? await this.deviceInfo.getTemperatureC().catch(() => null)
+        : null;
+    const uptimeS =
+      typeof this.deviceInfo.getSystemUptimeSeconds === 'function'
+        ? await this.deviceInfo
+            .getSystemUptimeSeconds()
+            .catch(() => Math.floor((Date.now() - this.startTime) / 1000))
+        : Math.floor((Date.now() - this.startTime) / 1000);
 
-    const payload: HeartbeatPayload = {
+    const payload: HeartbeatPayload & { temp_c?: number | null } = {
       state: this.state,
       manifest_version: this.currentManifestVersion,
       app_version: this.deviceInfo.getAppVersion(),
@@ -123,7 +158,8 @@ export class TelemetryManager {
       mem,
       error_count: this.errorCount,
       mode: this.deviceInfo.getMode(),
-      uptime_s: Math.floor((Date.now() - this.startTime) / 1000)
+      uptime_s: uptimeS,
+      ...(tempC !== null && tempC !== undefined ? { temp_c: tempC } : {})
     };
 
     if (this.connection.isConnected() && this.connection.getMode() === 'ws') {
@@ -149,9 +185,22 @@ export class TelemetryManager {
   }
 
   private async flushQueue() {
+    if (this.hasHostEventQueue() && this.eventQueue.length === 0) {
+      try {
+        const hostItems = await this.storage.listQueuedEvents!();
+        this.eventQueue = hostItems.map((x) => ({
+          id: x.id,
+          payload: x.payload as EventPayload,
+          ts: x.ts
+        }));
+      } catch {
+        // abaikan
+      }
+    }
     if (this.eventQueue.length === 0) return;
 
     const itemsToSend = [...this.eventQueue];
+    const ackedIds: string[] = [];
     for (const item of itemsToSend) {
       try {
         if (this.connection.isConnected() && this.connection.getMode() === 'ws') {
@@ -172,6 +221,7 @@ export class TelemetryManager {
         }
 
         // Remove sent event
+        ackedIds.push(item.id);
         const idx = this.eventQueue.findIndex((e) => e.id === item.id);
         if (idx !== -1) this.eventQueue.splice(idx, 1);
       } catch {
@@ -179,7 +229,13 @@ export class TelemetryManager {
       }
     }
 
-    await this.persistQueue();
+    if (this.hasHostEventQueue()) {
+      if (ackedIds.length > 0) {
+        await this.storage.ackQueuedEvents!(ackedIds);
+      }
+    } else {
+      await this.persistQueue();
+    }
   }
 
   stop() {

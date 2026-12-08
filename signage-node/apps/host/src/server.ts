@@ -13,6 +13,8 @@ import {
 import { HostStateStore } from './storage.js';
 import { HostMediaStore, MediaStoreError } from './media.js';
 import { HostWatchdog } from './watchdog.js';
+import { HostEventQueue } from './event-queue.js';
+import { captureHostScreenshot, readSystemInfo } from './sysinfo.js';
 import type { SdNotifyOptions } from './sd-notify.js';
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
@@ -45,6 +47,8 @@ export interface HostServerOptions {
   watchdogIntervalMs?: number;
   sdNotifySender?: SdNotifyOptions['sender'];
   sdNotifyEnv?: NodeJS.ProcessEnv;
+  thermalDir?: string;
+  screenshotCapturer?: () => Promise<Buffer | null>;
 }
 
 export interface HostServerInstance {
@@ -52,6 +56,7 @@ export interface HostServerInstance {
   readonly store: HostStateStore;
   readonly mediaStore: HostMediaStore;
   readonly watchdog: HostWatchdog;
+  readonly eventQueue: HostEventQueue;
   readonly hostToken: string;
   start: () => Promise<{ host: string; port: number }>;
   stop: () => Promise<void>;
@@ -115,6 +120,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
   const hostToken = options.hostToken || randomBytes(32).toString('hex');
   const store = new HostStateStore(options.stateDir);
   const mediaStore = new HostMediaStore(options.stateDir);
+  const eventQueue = new HostEventQueue(options.stateDir);
   const watchdog = new HostWatchdog({
     stateDir: options.stateDir,
     maxSilenceMs: options.watchdogMaxSilenceMs,
@@ -211,6 +217,49 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
           await readRequestBody(req).catch(() => '');
           const ts = watchdog.recordAlive();
           sendJson(res, 200, { ok: true, ts });
+          return;
+        }
+
+        // N1-7: Telemetri sistem nyata (`/__sysinfo`), tangkapan layar nyata (`/__screenshot`), & antrean event JSONL (`/__events`)
+        if (pathname === '/__sysinfo' && method === 'GET') {
+          const info = readSystemInfo(options.stateDir, { thermalDir: options.thermalDir });
+          sendJson(res, 200, info);
+          return;
+        }
+
+        if (pathname === '/__screenshot' && method === 'POST') {
+          const shot = await captureHostScreenshot({ capturer: options.screenshotCapturer });
+          if (!shot) {
+            sendJson(res, 503, { ok: false, error: 'Tangkapan layar sistem tidak tersedia', code: 'capture_unavailable' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, data_url: shot.dataUrl, bytes: shot.bytes, mime: shot.mime });
+          return;
+        }
+
+        if (pathname === '/__events') {
+          if (method === 'GET') {
+            sendJson(res, 200, { events: eventQueue.list() });
+            return;
+          }
+          if (method === 'POST') {
+            const raw = await readRequestBody(req);
+            const parsed = JSON.parse(raw || '{}');
+            const eventItem = parsed?.event ?? parsed;
+            eventQueue.enqueue(eventItem);
+            sendJson(res, 200, { ok: true, count: eventQueue.size() });
+            return;
+          }
+          sendJson(res, 405, { error: 'Method not allowed' });
+          return;
+        }
+
+        if (pathname === '/__events/ack' && method === 'POST') {
+          const raw = await readRequestBody(req);
+          const parsed = JSON.parse(raw || '{}');
+          const ids = Array.isArray(parsed?.ids) ? parsed.ids.map(String) : [];
+          const remaining = eventQueue.ack(ids);
+          sendJson(res, 200, { ok: true, remaining });
           return;
         }
 
@@ -514,6 +563,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
     store,
     mediaStore,
     watchdog,
+    eventQueue,
     hostToken,
     start: () =>
       new Promise((resolveStart, rejectStart) => {

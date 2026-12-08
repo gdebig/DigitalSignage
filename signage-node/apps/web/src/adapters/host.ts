@@ -371,9 +371,92 @@ export class HostStorageAdapter implements StorageAdapter {
       throw new Error(`Host DELETE /__media/${sha256} gagal (HTTP ${res.status})`);
     }
   }
+
+  // ---- N1-7: Antrean event persisten JSONL di host (`events/queue.jsonl`) ----
+
+  async enqueueEvent(item: {
+    id: string;
+    payload: { kind: string; detail: Record<string, any> };
+    ts: number;
+  }): Promise<void> {
+    const res = await this.fetchFn(`${this.baseUrl}/__events`, {
+      method: 'POST',
+      headers: buildHostHeaders(this.hostToken, 'application/json'),
+      body: JSON.stringify({ event: item })
+    });
+    if (!res.ok) {
+      throw new Error(`Host POST /__events gagal (HTTP ${res.status})`);
+    }
+  }
+
+  async listQueuedEvents(): Promise<
+    Array<{ id: string; payload: { kind: string; detail: Record<string, any> }; ts: number }>
+  > {
+    const res = await this.fetchFn(`${this.baseUrl}/__events`, {
+      method: 'GET',
+      headers: buildHostHeaders(this.hostToken)
+    });
+    if (!res.ok) {
+      throw new Error(`Host GET /__events gagal (HTTP ${res.status})`);
+    }
+    const data = await res.json();
+    return Array.isArray(data?.events) ? data.events : [];
+  }
+
+  async ackQueuedEvents(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const res = await this.fetchFn(`${this.baseUrl}/__events/ack`, {
+      method: 'POST',
+      headers: buildHostHeaders(this.hostToken, 'application/json'),
+      body: JSON.stringify({ ids })
+    });
+    if (!res.ok) {
+      throw new Error(`Host POST /__events/ack gagal (HTTP ${res.status})`);
+    }
+  }
+}
+
+interface HostSysInfo {
+  free_bytes: number;
+  total_bytes: number;
+  cpu: number;
+  mem: number;
+  temp_c: number | null;
+  uptime_s: number;
 }
 
 export class HostDeviceInfoAdapter implements DeviceInfoAdapter {
+  private readonly baseUrl: string;
+  private readonly hostToken: string;
+  private readonly fetchFn: typeof fetch;
+  private cachedSysInfo: { at: number; data: HostSysInfo } | null = null;
+
+  constructor(options: HostAdapterOptions = {}) {
+    const meta = readHostShellMeta();
+    this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
+    this.hostToken = options.hostToken ?? meta.hostToken;
+    this.fetchFn = options.fetchFn ?? getDefaultFetch();
+  }
+
+  private async fetchSysInfo(): Promise<HostSysInfo | null> {
+    const now = Date.now();
+    if (this.cachedSysInfo && now - this.cachedSysInfo.at < 2000) {
+      return this.cachedSysInfo.data;
+    }
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/__sysinfo`, {
+        method: 'GET',
+        headers: buildHostHeaders(this.hostToken)
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as HostSysInfo;
+      this.cachedSysInfo = { at: now, data };
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
   getCapabilities(): Capabilities {
     const width = typeof window !== 'undefined' ? window.innerWidth : 1920;
     const height = typeof window !== 'undefined' ? window.innerHeight : 1080;
@@ -403,15 +486,43 @@ export class HostDeviceInfoAdapter implements DeviceInfoAdapter {
   }
 
   async getFreeBytes(): Promise<number> {
-    return 1000000000;
+    const info = await this.fetchSysInfo();
+    return info ? info.free_bytes : 0;
   }
 
   async getCpuUsage(): Promise<number> {
-    return 5;
+    const info = await this.fetchSysInfo();
+    return info ? info.cpu : 0;
   }
 
   async getMemoryUsage(): Promise<number> {
-    return 15;
+    const info = await this.fetchSysInfo();
+    return info ? info.mem : 0;
+  }
+
+  async getTemperatureC(): Promise<number | null> {
+    const info = await this.fetchSysInfo();
+    return info ? info.temp_c : null;
+  }
+
+  async getSystemUptimeSeconds(): Promise<number> {
+    const info = await this.fetchSysInfo();
+    return info ? info.uptime_s : 0;
+  }
+
+  async captureScreenshot(): Promise<string | null> {
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/__screenshot`, {
+        method: 'POST',
+        headers: buildHostHeaders(this.hostToken, 'application/json'),
+        body: '{}'
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return typeof data?.data_url === 'string' ? data.data_url : null;
+    } catch {
+      return null;
+    }
   }
 }
 

@@ -31,6 +31,10 @@ export interface StorageAdapter {
   getPartialAssetOffset?: (sha256: string) => Promise<number>;
   appendAssetChunk?: (sha256: string, offset: number, chunk: Uint8Array) => Promise<number>;
   commitAsset?: (sha256: string, size: number, mime?: string) => Promise<string>;
+  // N1-7: Metode opsional antrean event persisten JSONL di host (/__events)
+  enqueueEvent?: (item: { id: string; payload: { kind: string; detail: Record<string, any> }; ts: number }) => Promise<void>;
+  listQueuedEvents?: () => Promise<Array<{ id: string; payload: { kind: string; detail: Record<string, any> }; ts: number }>>;
+  ackQueuedEvents?: (ids: string[]) => Promise<void>;
 }
 
 export interface DeviceInfoAdapter {
@@ -41,4 +45,8 @@ export interface DeviceInfoAdapter {
   getFreeBytes: () => Promise<number>;
   getCpuUsage: () => Promise<number>;
   getMemoryUsage: () => Promise<number>;
+  // N1-7: Telemetri suhu, uptime OS, dan tangkapan layar nyata di host
+  getTemperatureC?: () => Promise<number | null>;
+  getSystemUptimeSeconds?: () => Promise<number>;
+  captureScreenshot?: () => Promise<string | null>;
 }
