@@ -198,6 +198,8 @@ export const manifestItemSchema = z.object({
   url: z.string().optional(),
   priority: z.number().int(),
   schedule: manifestItemScheduleSchema.optional(),
+  valid_from: z.string().optional(),
+  valid_to: z.string().optional(),
   target: z.record(z.any()).optional(),
   children: z.array(z.string()).optional(),
   meta: z.record(z.any()).optional()

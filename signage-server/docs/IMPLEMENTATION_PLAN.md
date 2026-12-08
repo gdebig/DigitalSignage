@@ -190,7 +190,12 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
 **Gerbang Fase 1:** KS-1..KS-7 lulus (mode Pg), T-07, T-10, T-17, T-19.
 
 ## Fase 2 — Fitur piSignage
-- [ ] **S2-1 Jadwal & validitas di manifest** (S-10, AS-30): `schedule{rrule,start,end}`, `valid_from/valid_to`; hapus cadangan "semua media" (konfigurasi `manifest.fallback_all_media=false` default); uji manifest golden. Pasangan: N2-1.
+- [x] **S2-1 Jadwal & validitas di manifest** (S-10, AS-30): `schedule{rrule,start,end}`, `valid_from/valid_to`; hapus cadangan "semua media" (konfigurasi `manifest.fallback_all_media=false` default); uji manifest golden. Pasangan: N2-1.
+  - **Rencana singkat S2-1 (2026-12-08):**
+    1. Tulis uji `apps/server/test/manifest-schedule.test.ts` lebih dulu (TDD Red): (a) layar tanpa playlist yang ditetapkan menghasilkan `children: []` & `assets: {}` secara default (`MANIFEST_FALLBACK_ALL_MEDIA=false`) meski ada media di DB, dan hanya memuat semua media bila `MANIFEST_FALLBACK_ALL_MEDIA=true`; (b) `POST`/`PUT /api/v1/playlists` menyimpan & memvalidasi `schedule{rrule,start,end}`, `valid_from`, dan `valid_to` (menolak tanggal tidak valid dengan `400`), lalu `ManifestService` & `GET /api/v1/player/manifest` memancarkan field tersebut di manifest bertanda tangan yang lolos `manifestSchema`; (c) uji **manifest golden** deterministik (root, items, schedule, valid_from/valid_to, assets, version hash stabil).
+    2. Tambahkan field opsional `valid_from` & `valid_to` pada `manifestItemSchema` & `ManifestItem` di `packages/protocol/src/{schemas,types}.ts` secara **identik di kedua repo** (`signage-server` & `signage-node`).
+    3. Tambahkan `MANIFEST_FALLBACK_ALL_MEDIA` (default `false`) di `apps/server/src/config/index.ts`, perluas `PlaylistItem` di `src/db/types.ts`, tambahkan normalisasi/validasi item playlist di `src/app.ts`, dan perbarui `ManifestService` (`src/manifest/service.ts`) untuk meneruskan `schedule`/`valid_from`/`valid_to`, menonaktifkan fallback semua media secara default, serta menghasilkan `version` deterministik.
+    4. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-server` (serta parity `diff -rq` lintas repo), tandai `[x]`, dan commit `S2-1`.
 - [ ] **S2-2 Umpan update & rollback**: metadata rilis, kanal `stable/canary`, tanda tangan kunci rilis terpisah. Pasangan: N2-2.
 - [ ] **S2-3 Daya layar** (AS-31): `policy.power{windows[], tz}`, `cmd.power`, status `display.desired/actual`; UI jadwal di CMS. Pasangan: N2-3.
 - [ ] **S2-4 Provisioning**: `enrollment_token` sekali pakai/berumur; auto-pair ke grup; mDNS `_signage._tcp`. Pasangan: N1-8.

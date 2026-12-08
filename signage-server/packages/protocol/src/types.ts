@@ -201,6 +201,8 @@ export interface ManifestItem {
   url?: string; // for web/youtube/hls
   priority: number;
   schedule?: ManifestItemSchedule;
+  valid_from?: string;
+  valid_to?: string;
   target?: Record<string, any>;
   children?: string[]; // child item IDs
   meta?: Record<string, any>;

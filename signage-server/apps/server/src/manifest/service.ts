@@ -3,13 +3,22 @@ import { thenMaybe, type MaybePromise, type Repository } from '../db/repository.
 import type { KeyService } from '../keys/service.js';
 import type { MediaItem, Playlist, Screen } from '../db/types.js';
 
+export interface ManifestServiceOptions {
+  /** S2-1: Cadangan "semua media" saat layar tanpa playlist; default `false`. */
+  fallbackAllMedia?: boolean;
+}
+
 export class ManifestService {
   private manifestCache = new Map<string, { manifest: Manifest; etag: string }>();
+  private readonly fallbackAllMedia: boolean;
 
   constructor(
     private db: Repository,
-    private keyService: KeyService
-  ) {}
+    private keyService: KeyService,
+    options: ManifestServiceOptions = {}
+  ) {
+    this.fallbackAllMedia = options.fallbackAllMedia === true;
+  }
 
   private finalizeManifest(
     screen: Screen,
@@ -42,7 +51,7 @@ export class ManifestService {
     };
 
     const unsignedManifest: Omit<Manifest, 'sig'> = {
-      version: `v-${Date.now()}`,
+      version: 'v-content',
       screen: {
         name: screen.name,
         orientation: screen.orientation,
@@ -94,13 +103,29 @@ export class ManifestService {
             if (m) {
               const itemId = `item-${m.id}-${idx}`;
               childrenIds.push(itemId);
-              items[itemId] = {
+              const manifestItem: ManifestItem = {
                 id: itemId,
                 type: m.type === 'video' ? 'video' : 'image',
                 priority: itemConfig.priority || 0,
                 duration: itemConfig.duration || (m.type === 'video' ? 30 : 10),
                 asset_id: m.sha256
               };
+              if (itemConfig.schedule && typeof itemConfig.schedule === 'object') {
+                const sched: NonNullable<ManifestItem['schedule']> = {};
+                if (itemConfig.schedule.rrule) sched.rrule = itemConfig.schedule.rrule;
+                if (itemConfig.schedule.start) sched.start = itemConfig.schedule.start;
+                if (itemConfig.schedule.end) sched.end = itemConfig.schedule.end;
+                if (Object.keys(sched).length > 0) {
+                  manifestItem.schedule = sched;
+                }
+              }
+              if (itemConfig.valid_from) {
+                manifestItem.valid_from = itemConfig.valid_from;
+              }
+              if (itemConfig.valid_to) {
+                manifestItem.valid_to = itemConfig.valid_to;
+              }
+              items[itemId] = manifestItem;
               const assetObj: ManifestAsset = {
                 url: `/api/v1/player/assets/${m.id}`,
                 size: m.size,
@@ -114,6 +139,11 @@ export class ManifestService {
           });
         };
         return resolveNext(0);
+      }
+
+      // S2-1: Secara default (fallbackAllMedia=false), layar tanpa playlist menghasilkan children: []
+      if (!this.fallbackAllMedia) {
+        return this.finalizeManifest(screen, rootItemId, items, assets, childrenIds);
       }
 
       return thenMaybe(this.db.listMedia(), (allMedia) => {

@@ -85,7 +85,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   const pairRateLimiter = new PairingRateLimiter();
   const keyService = new KeyService(isTestEnv ? undefined : config.STORAGE_DIR);
   const pairingService = new PairingService(db, keyService);
-  const manifestService = new ManifestService(db, keyService);
+  const manifestService = new ManifestService(db, keyService, {
+    fallbackAllMedia: config.MANIFEST_FALLBACK_ALL_MEDIA
+  });
   const realtimeService = new RealtimeService(db, keyService, manifestService);
   const mediaService = new MediaService(db, config.STORAGE_DIR);
   const updatesService = new UpdatesService(config.RELEASE_SIGNING_KEY);
@@ -1197,6 +1199,84 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     };
   });
 
+  function normalizeAndValidatePlaylistItems(rawItems: unknown): { ok: true; items: any[] } | { ok: false; error: string } {
+    if (!Array.isArray(rawItems)) return { ok: true, items: [] };
+    const isIsoTimestamp = (val: unknown): val is string => {
+      if (typeof val !== 'string' || !val.trim()) return false;
+      const ms = Date.parse(val);
+      return Number.isFinite(ms);
+    };
+
+    const normalized: any[] = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const it = rawItems[i];
+      if (!it || typeof it !== 'object') {
+        return { ok: false, error: `Item playlist #${i} tidak valid` };
+      }
+      const entry: any = {
+        id: typeof it.id === 'string' && it.id.trim() ? it.id.trim() : `pi-${randomUUID().slice(0, 8)}`,
+        media_id: String(it.media_id || '').trim(),
+        duration: Number.isFinite(Number(it.duration)) && Number(it.duration) > 0 ? Number(it.duration) : 10,
+        priority: Number.isFinite(Number(it.priority)) ? Math.trunc(Number(it.priority)) : 0
+      };
+      if (!entry.media_id) {
+        return { ok: false, error: `Item playlist #${i} wajib memiliki media_id` };
+      }
+
+      if (it.valid_from !== undefined && it.valid_from !== null && it.valid_from !== '') {
+        if (!isIsoTimestamp(it.valid_from)) {
+          return { ok: false, error: `Item playlist #${i} memiliki valid_from tidak valid` };
+        }
+        entry.valid_from = it.valid_from.trim();
+      }
+      if (it.valid_to !== undefined && it.valid_to !== null && it.valid_to !== '') {
+        if (!isIsoTimestamp(it.valid_to)) {
+          return { ok: false, error: `Item playlist #${i} memiliki valid_to tidak valid` };
+        }
+        entry.valid_to = it.valid_to.trim();
+      }
+      if (entry.valid_from && entry.valid_to && Date.parse(entry.valid_from) > Date.parse(entry.valid_to)) {
+        return { ok: false, error: `Item playlist #${i}: valid_from tidak boleh lebih besar dari valid_to` };
+      }
+
+      if (it.schedule !== undefined && it.schedule !== null) {
+        if (typeof it.schedule !== 'object' || Array.isArray(it.schedule)) {
+          return { ok: false, error: `Item playlist #${i} memiliki schedule tidak valid` };
+        }
+        const sched: Record<string, string> = {};
+        if (it.schedule.rrule !== undefined && it.schedule.rrule !== null && String(it.schedule.rrule).trim() !== '') {
+          const rruleStr = String(it.schedule.rrule).trim();
+          if (!/FREQ=(DAILY|WEEKLY|HOURLY)/i.test(rruleStr)) {
+            return { ok: false, error: `Item playlist #${i} memiliki schedule.rrule tidak valid` };
+          }
+          sched.rrule = rruleStr;
+        }
+        if (it.schedule.start !== undefined && it.schedule.start !== null && it.schedule.start !== '') {
+          if (!isIsoTimestamp(it.schedule.start)) {
+            return { ok: false, error: `Item playlist #${i} memiliki schedule.start tidak valid` };
+          }
+          sched.start = it.schedule.start.trim();
+        }
+        if (it.schedule.end !== undefined && it.schedule.end !== null && it.schedule.end !== '') {
+          if (!isIsoTimestamp(it.schedule.end)) {
+            return { ok: false, error: `Item playlist #${i} memiliki schedule.end tidak valid` };
+          }
+          sched.end = it.schedule.end.trim();
+        }
+        if (sched.start && sched.end && Date.parse(sched.start) > Date.parse(sched.end)) {
+          return { ok: false, error: `Item playlist #${i}: schedule.start tidak boleh lebih besar dari schedule.end` };
+        }
+        if (Object.keys(sched).length > 0) {
+          entry.schedule = sched;
+        }
+      }
+
+      normalized.push(entry);
+    }
+
+    return { ok: true, items: normalized };
+  }
+
   // Playlists CRUD
   app.get('/api/v1/playlists', async () => {
     return await db.listPlaylists();
@@ -1208,11 +1288,16 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(400).send({ error: 'Nama playlist wajib diisi' });
       return;
     }
+    const itemsRes = normalizeAndValidatePlaylistItems(body.items);
+    if (!itemsRes.ok) {
+      reply.status(400).send({ error: itemsRes.error });
+      return;
+    }
     const playlist = {
       id: body.id || `playlist-${randomUUID().slice(0, 8)}`,
       name: body.name.trim(),
       description: body.description || '',
-      items: Array.isArray(body.items) ? body.items : [],
+      items: itemsRes.items,
       created_at: Date.now(),
       updated_at: Date.now()
     };
@@ -1241,7 +1326,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     const body = req.body as any;
     if (body.name !== undefined) playlist.name = body.name.trim();
     if (body.description !== undefined) playlist.description = body.description;
-    if (body.items !== undefined && Array.isArray(body.items)) playlist.items = body.items;
+    if (body.items !== undefined) {
+      const itemsRes = normalizeAndValidatePlaylistItems(body.items);
+      if (!itemsRes.ok) {
+        reply.status(400).send({ error: itemsRes.error });
+        return;
+      }
+      playlist.items = itemsRes.items;
+    }
     playlist.updated_at = Date.now();
     await db.savePlaylist(playlist);
     await refreshScreenManifests();

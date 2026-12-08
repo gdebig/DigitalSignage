@@ -38,11 +38,20 @@ export interface ScreenGroup {
   created_at: number;
 }
 
+export interface PlaylistItemSchedule {
+  rrule?: string;
+  start?: string;
+  end?: string;
+}
+
 export interface PlaylistItem {
   id: string;
   media_id: string;
   duration: number; // in seconds
   priority?: number;
+  schedule?: PlaylistItemSchedule | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
 }
 
 export interface Playlist {

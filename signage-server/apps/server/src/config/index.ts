@@ -80,6 +80,13 @@ const envSchema = z.object({
   // SV-06: Opt-in HTTP dev cookie lokal (hanya berlaku bila NODE_ENV=development; diabaikan di production)
   ALLOW_INSECURE_DEV_COOKIE: z
     .preprocess((v) => (typeof v === 'string' ? v.toLowerCase() === 'true' : Boolean(v)), z.boolean())
+    .default(false),
+  // S2-1: Hapus cadangan "semua media" secara default; hanya aktif bila di-opt-in eksplisit
+  MANIFEST_FALLBACK_ALL_MEDIA: z
+    .preprocess(
+      (v) => (typeof v === 'string' ? v.toLowerCase() === 'true' || v === '1' : Boolean(v)),
+      z.boolean()
+    )
     .default(false)
 });
 
