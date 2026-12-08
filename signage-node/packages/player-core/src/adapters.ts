@@ -1,4 +1,4 @@
-import type { Capabilities } from '@signage/protocol';
+import type { Capabilities, DisplayPowerActual } from '@signage/protocol';
 
 export interface HttpResponse {
   status: number;
@@ -49,4 +49,13 @@ export interface DeviceInfoAdapter {
   getTemperatureC?: () => Promise<number | null>;
   getSystemUptimeSeconds?: () => Promise<number>;
   captureScreenshot?: () => Promise<string | null>;
+}
+
+/**
+ * N2-3 / AN-24 / DEC-001:
+ * Adaptor daya layar HDMI-CEC (`cec-ctl` / `cec-client`).
+ */
+export interface DisplayPowerAdapter {
+  setPower: (state: 'on' | 'standby') => Promise<void>;
+  getActualState: () => Promise<DisplayPowerActual>;
 }

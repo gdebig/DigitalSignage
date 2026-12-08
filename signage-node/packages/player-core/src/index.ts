@@ -11,5 +11,6 @@ export * from './lock.js';
 export * from './setup-guard.js';
 export * from './setup-validation.js';
 export * from './provisioning.js';
+export * from './display-power.js';
 export * from './renderer.js';
 export * from './player.js';

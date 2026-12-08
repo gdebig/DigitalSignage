@@ -17,6 +17,7 @@ import { HostEventQueue } from './event-queue.js';
 import { captureHostScreenshot, readSystemInfo } from './sysinfo.js';
 import { loadProvisioningConfig } from './provisioning.js';
 import { attachHostWsProxy, handleHostNetFetch } from './net.js';
+import { LinuxCecDisplayPowerAdapter } from './display-power.js';
 import type { SdNotifyOptions } from './sd-notify.js';
 
 const HOST_INDEX_CSP =
@@ -59,6 +60,10 @@ export interface HostServerOptions {
   allowInsecureProvisioning?: boolean;
   caFingerprint?: string;
   allowInsecureNetProxy?: boolean;
+  displayPowerAdapter?: {
+    setPower: (state: 'on' | 'standby') => Promise<void>;
+    getActualState: () => Promise<'on' | 'standby' | 'absent' | 'unknown'>;
+  };
 }
 
 export interface HostServerInstance {
@@ -141,6 +146,8 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
     }
   });
   const startedAt = Date.now();
+  const displayPower = options.displayPowerAdapter ?? new LinuxCecDisplayPowerAdapter();
+  let desiredDisplayPower: 'on' | 'standby' | 'unknown' = 'on';
 
   const currentDir = dirname(fileURLToPath(import.meta.url));
   const webDistDir = resolve(options.webDistDir || resolve(currentDir, '../../web/dist'));
@@ -227,6 +234,31 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
           await readRequestBody(req).catch(() => '');
           const ts = watchdog.recordAlive();
           sendJson(res, 200, { ok: true, ts });
+          return;
+        }
+
+        // N2-3: Kontrol & status daya layar HDMI-CEC (`POST /__display/power`, `GET /__display/status`)
+        if (pathname === '/__display/power' && method === 'POST') {
+          const raw = await readRequestBody(req);
+          const parsed = JSON.parse(raw || '{}');
+          const state = parsed?.state;
+          if (state !== 'on' && state !== 'standby') {
+            sendJson(res, 400, { error: 'Field state wajib "on" atau "standby"' });
+            return;
+          }
+          desiredDisplayPower = state;
+          await displayPower.setPower(state);
+          const actual = await displayPower.getActualState();
+          sendJson(res, 200, { ok: true, desired: desiredDisplayPower, actual });
+          return;
+        }
+
+        if (pathname === '/__display/status' && method === 'GET') {
+          const actual = await displayPower.getActualState();
+          sendJson(res, 200, {
+            ok: true,
+            display: { desired: desiredDisplayPower, actual }
+          });
           return;
         }
 

@@ -7,6 +7,7 @@ export interface CommandCallbacks {
   onFreeze?: (frozen: boolean) => void;
   onReset?: () => void;
   onMigrate?: (newServerUrl: string, newFingerprint: string) => void;
+  onPower?: (state: 'on' | 'standby') => Promise<void> | void;
 }
 
 export class CommandHandler {
@@ -48,6 +49,14 @@ export class CommandHandler {
           this.callbacks.onMigrate?.(params.server_url, params.ca_fingerprint);
         }
         break;
+
+      case 'cmd.power': {
+        const targetState = payload.state ?? params.state;
+        if (targetState === 'on' || targetState === 'standby') {
+          await this.callbacks.onPower?.(targetState);
+        }
+        break;
+      }
 
       case 'cmd.check':
       case 'cmd.logs':
