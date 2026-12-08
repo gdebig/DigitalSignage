@@ -148,9 +148,14 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     3. Buat `apps/web/src/adapters/host.ts` dan perbarui `apps/web/src/main.ts` agar otomatis mendeteksi host shell (`<meta name="signage-shell">` / `window.__SIGNAGE_SHELL__` / `GET /__health`), memilih adaptor host, dan menjalankan migrasi satu kali dari `localStorage`.
     4. Jalankan `pnpm install` (workspace link `@signage/host`), `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-1`.
 
-- [ ] **N1-2 Penyimpanan media di host** (N-04; `apps/host/src/media.ts`)
+- [x] **N1-2 Penyimpanan media di host** (N-04; `apps/host/src/media.ts`)
   - `PUT /__media/<sha>.part?offset=N` (menolak offset tidak berurutan), `POST /__media/<sha>/commit {size, sha256}` (host menghitung SHA-256 saat commit, `fsync`, `rename` ke `media/<sha>`, `fsync` direktori), `GET /__media/<sha>` dengan `Range`, `GET /__media` (daftar), `DELETE /__media/<sha>`, `GET /__media/<sha>/offset`. Hanya berkas yang lolos commit yang dapat disajikan.
   - Selesai bila: uji unit/integrasi (resume, hash salah ditolak, Range 206/416); aset 93 MB tersaji dan dapat di-seek.
+  - **Rencana singkat N1-2 (2026-12-08):**
+    1. Tulis uji `apps/host/test/media.test.ts` lebih dulu (TDD Red): (a) validasi ketat `<sha256>` 64-hex (tolak path traversal/non-hex); (b) unggah bertahap `.part` dengan resume (`GET /__media/<sha>/offset`), penolakan offset tidak berurutan (`409`), tidak tersaji sebelum commit (`404`), commit valid (`fsync` + `rename`), `GET /__media`, dan `DELETE /__media/<sha>`; (c) penolakan commit hash salah (`422 hash_mismatch`) & size salah (`400 size_mismatch`); (d) tabel uji `Range` (`200`, `206`, `416`, `Accept-Ranges: bytes`, `ETag`); (e) uji aset nyata **93 MiB** diunggah dalam potongan 8 MiB, di-commit dengan SHA-256 nyata, dan di-seek via `Range` (awal, tengah, akhir) dengan verifikasi byte eksak; (f) uji integrasi `HostStorageAdapter` menggunakan endpoint `/__media/*`.
+    2. Buat `apps/host/src/media.ts` (`HostMediaStore` + `parseByteRange` RFC 9110) dengan streaming write/hash/read (tanpa buffering penuh di memori), `fsync` file & direktori, serta aturan ND-10 (token `X-Signage-Host` wajib untuk seluruh mutasi/daftar/offset; `GET /__media/<sha>` tetap dilindungi `Host`/`Origin`/`Sec-Fetch-Site` agar `<video>`/`<img>` bisa melakukan Range seek).
+    3. Integrasikan rute `/__media/*` ke `apps/host/src/server.ts` dan perbarui `HostStorageAdapter` di `apps/web/src/adapters/host.ts` agar memakai `/__media/*` (termasuk helper resumable untuk `N1-3`).
+    4. Jalankan `build`, `build:sim`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `[x]`, dan commit `N1-2`.
 
 - [ ] **N1-3 Unduhan resumable** (N-05; `sync.ts`)
   - `downloadAsset`: potongan `Range` 8 MiB → `PUT` ke host; lanjut dari `offset` host; paralel = `policy.download_parallel`; retry per potongan dengan backoff; tidak ada `arrayBuffer()` seluruh berkas. GC hanya setelah aktivasi penuh + 24 jam.

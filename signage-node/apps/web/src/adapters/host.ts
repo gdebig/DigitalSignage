@@ -161,15 +161,13 @@ export class HostKeyStoreAdapter implements KeyStoreAdapter {
 }
 
 /**
- * N1-1: Menyimpan `player_config` di `/__state/identity` (atomik + .bak) dan state lain di `/__state/kv/:key`.
- * Bagian media akan dipindahkan penuh ke `/__media/*` pada N1-2.
+ * N1-1 & N1-2: Menyimpan `player_config` di `/__state/identity`, state lain di `/__state/kv/:key`,
+ * dan seluruh media secara persisten + streaming di `/__media/*`.
  */
 export class HostStorageAdapter implements StorageAdapter {
   private readonly baseUrl: string;
   private readonly hostToken: string;
   private readonly fetchFn: typeof fetch;
-  private assetBlobs = new Map<string, string>();
-  private dbPromise: Promise<IDBDatabase | null> | null = null;
 
   constructor(options: HostAdapterOptions = {}) {
     const meta = readHostShellMeta();
@@ -248,106 +246,93 @@ export class HostStorageAdapter implements StorageAdapter {
     }
   }
 
-  private initDb(): Promise<IDBDatabase | null> {
-    if (this.dbPromise) return this.dbPromise;
-    if (typeof window === 'undefined' || !window.indexedDB) {
-      this.dbPromise = Promise.resolve(null);
-      return this.dbPromise;
-    }
-    this.dbPromise = new Promise((resolve) => {
-      try {
-        const req = window.indexedDB.open('SignageAssetsDB', 1);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains('assets')) {
-            db.createObjectStore('assets', { keyPath: 'key' });
-          }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
+  // ---- N1-2 / N1-3: Penyimpanan Media Berbasis Host (/__media/*) ----
+
+  async getPartialAssetOffset(sha256: string): Promise<number> {
+    const res = await this.fetchFn(`${this.baseUrl}/__media/${encodeURIComponent(sha256)}/offset`, {
+      method: 'GET',
+      headers: buildHostHeaders(this.hostToken)
     });
-    return this.dbPromise;
-  }
-
-  async saveAsset(key: string, data: Uint8Array, mime?: string): Promise<string> {
-    const blobType = mime || (key.endsWith('.png') ? 'image/png' : 'video/mp4');
-    const blob = new Blob([data as any], { type: blobType });
-    const url = URL.createObjectURL(blob);
-    this.assetBlobs.set(key, url);
-
-    const db = await this.initDb();
-    if (db) {
-      try {
-        const tx = db.transaction('assets', 'readwrite');
-        tx.objectStore('assets').put({ key, blob, mime: blobType });
-      } catch {}
+    if (!res.ok) {
+      throw new Error(`Host GET /__media/${sha256}/offset gagal (HTTP ${res.status})`);
     }
-    return url;
+    const data = await res.json();
+    return typeof data?.offset === 'number' ? data.offset : 0;
   }
 
-  async getAssetUri(key: string): Promise<string | null> {
-    if (this.assetBlobs.has(key)) return this.assetBlobs.get(key)!;
-    const db = await this.initDb();
-    if (db) {
-      try {
-        return new Promise((resolve) => {
-          const tx = db.transaction('assets', 'readonly');
-          const req = tx.objectStore('assets').get(key);
-          req.onsuccess = () => {
-            if (req.result?.blob) {
-              const url = URL.createObjectURL(req.result.blob);
-              this.assetBlobs.set(key, url);
-              resolve(url);
-            } else {
-              resolve(null);
-            }
-          };
-          req.onerror = () => resolve(null);
-        });
-      } catch {
-        return null;
+  async appendAssetChunk(sha256: string, offset: number, chunk: Uint8Array): Promise<number> {
+    const res = await this.fetchFn(
+      `${this.baseUrl}/__media/${encodeURIComponent(sha256)}.part?offset=${offset}`,
+      {
+        method: 'PUT',
+        headers: buildHostHeaders(this.hostToken, 'application/octet-stream'),
+        body: chunk as any
       }
+    );
+    if (!res.ok) {
+      throw new Error(`Host PUT /__media/${sha256}.part gagal (HTTP ${res.status})`);
     }
-    return null;
+    const data = await res.json();
+    return typeof data?.offset === 'number' ? data.offset : offset + chunk.byteLength;
   }
 
-  async hasAsset(key: string): Promise<boolean> {
-    if (this.assetBlobs.has(key)) return true;
-    return (await this.getAssetUri(key)) !== null;
+  async commitAsset(sha256: string, size: number, mime?: string): Promise<string> {
+    const res = await this.fetchFn(`${this.baseUrl}/__media/${encodeURIComponent(sha256)}/commit`, {
+      method: 'POST',
+      headers: buildHostHeaders(this.hostToken, 'application/json'),
+      body: JSON.stringify({ size, sha256, mime })
+    });
+    if (!res.ok) {
+      throw new Error(`Host POST /__media/${sha256}/commit gagal (HTTP ${res.status})`);
+    }
+    const data = await res.json();
+    return typeof data?.uri === 'string' ? data.uri : `/__media/${sha256}`;
+  }
+
+  async saveAsset(sha256: string, data: Uint8Array, mime?: string): Promise<string> {
+    if (await this.hasAsset(sha256)) {
+      return `/__media/${sha256}`;
+    }
+    const existingOffset = await this.getPartialAssetOffset(sha256);
+    if (existingOffset > 0) {
+      await this.deleteAsset(sha256);
+    }
+    await this.appendAssetChunk(sha256, 0, data);
+    return await this.commitAsset(sha256, data.byteLength, mime);
+  }
+
+  async getAssetUri(sha256: string): Promise<string | null> {
+    const exists = await this.hasAsset(sha256);
+    return exists ? `/__media/${sha256}` : null;
+  }
+
+  async hasAsset(sha256: string): Promise<boolean> {
+    const res = await this.fetchFn(`${this.baseUrl}/__media/${encodeURIComponent(sha256)}`, {
+      method: 'HEAD',
+      headers: buildHostHeaders(this.hostToken)
+    });
+    return res.status === 200;
   }
 
   async listAssets(): Promise<string[]> {
-    const keys = new Set(this.assetBlobs.keys());
-    const db = await this.initDb();
-    if (db) {
-      try {
-        const idbKeys: string[] = await new Promise((resolve) => {
-          const tx = db.transaction('assets', 'readonly');
-          const req = tx.objectStore('assets').getAllKeys();
-          req.onsuccess = () => resolve((req.result as string[]) || []);
-          req.onerror = () => resolve([]);
-        });
-        for (const k of idbKeys) keys.add(k);
-      } catch {}
+    const res = await this.fetchFn(`${this.baseUrl}/__media`, {
+      method: 'GET',
+      headers: buildHostHeaders(this.hostToken)
+    });
+    if (!res.ok) {
+      throw new Error(`Host GET /__media gagal (HTTP ${res.status})`);
     }
-    return Array.from(keys);
+    const data = await res.json();
+    return Array.isArray(data?.assets) ? data.assets.map(String) : [];
   }
 
-  async deleteAsset(key: string): Promise<void> {
-    const url = this.assetBlobs.get(key);
-    if (url) {
-      URL.revokeObjectURL(url);
-      this.assetBlobs.delete(key);
-    }
-    const db = await this.initDb();
-    if (db) {
-      try {
-        const tx = db.transaction('assets', 'readwrite');
-        tx.objectStore('assets').delete(key);
-      } catch {}
+  async deleteAsset(sha256: string): Promise<void> {
+    const res = await this.fetchFn(`${this.baseUrl}/__media/${encodeURIComponent(sha256)}`, {
+      method: 'DELETE',
+      headers: buildHostHeaders(this.hostToken)
+    });
+    if (!res.ok) {
+      throw new Error(`Host DELETE /__media/${sha256} gagal (HTTP ${res.status})`);
     }
   }
 }

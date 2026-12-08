@@ -11,6 +11,7 @@ import {
   verifyLoopbackRequest
 } from './security.js';
 import { HostStateStore } from './storage.js';
+import { HostMediaStore, MediaStoreError } from './media.js';
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
 const HOST_VERSION = '1.0.0';
@@ -42,6 +43,7 @@ export interface HostServerOptions {
 export interface HostServerInstance {
   readonly server: Server;
   readonly store: HostStateStore;
+  readonly mediaStore: HostMediaStore;
   readonly hostToken: string;
   start: () => Promise<{ host: string; port: number }>;
   stop: () => Promise<void>;
@@ -104,6 +106,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
   const requestedPort = options.port ?? 5174;
   const hostToken = options.hostToken || randomBytes(32).toString('hex');
   const store = new HostStateStore(options.stateDir);
+  const mediaStore = new HostMediaStore(options.stateDir);
   const startedAt = Date.now();
 
   const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -140,7 +143,38 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
       return;
     }
 
-    // 2. Seluruh endpoint internal /__* wajib melewati proteksi penuh ND-10 (Host + Origin + Sec-Fetch-Site + X-Signage-Host)
+    // 1b. N1-2: Penyajian streaming media committed (`GET`/`HEAD /__media/<sha>`) dengan Range seek
+    //     Tetap wajib Host loopback & Origin/Sec-Fetch-Site same-origin (ND-10), tanpa X-Signage-Host agar <video>/<img> bisa seek langsung.
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      pathname.startsWith('/__media/') &&
+      !pathname.endsWith('/offset') &&
+      !pathname.endsWith('/commit') &&
+      !pathname.endsWith('.part')
+    ) {
+      const guard = verifyLoopbackRequest(req, boundPort, hostToken, {
+        requireToken: false,
+        allowNoneFetchSite: true
+      });
+      if (!guard.ok) {
+        sendJson(res, guard.statusCode || 403, { error: guard.error, code: guard.code });
+        return;
+      }
+      const sha = pathname.slice('/__media/'.length);
+      try {
+        const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+        mediaStore.serveCommitted(sha, rangeHeader, method, res);
+      } catch (err: any) {
+        if (err instanceof MediaStoreError) {
+          sendJson(res, err.statusCode, { error: err.message, code: err.code, ...err.extra });
+        } else {
+          sendJson(res, 400, { error: err?.message || 'Permintaan media tidak valid' });
+        }
+      }
+      return;
+    }
+
+    // 2. Seluruh endpoint internal /__* lainnya wajib melewati proteksi penuh ND-10 (Host + Origin + Sec-Fetch-Site + X-Signage-Host)
     if (pathname.startsWith('/__')) {
       const guard = verifyLoopbackRequest(req, boundPort, hostToken, {
         requireToken: true,
@@ -152,6 +186,56 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
       }
 
       try {
+        // N1-2: Endpoint manajemen media di host
+        if (pathname === '/__media' && method === 'GET') {
+          sendJson(res, 200, { assets: mediaStore.listCommitted() });
+          return;
+        }
+
+        if (pathname.startsWith('/__media/')) {
+          const rest = pathname.slice('/__media/'.length);
+
+          // GET /__media/<sha>/offset
+          if (method === 'GET' && rest.endsWith('/offset')) {
+            const sha = rest.slice(0, -'/offset'.length);
+            const offset = mediaStore.getPartOffset(sha);
+            sendJson(res, 200, { sha256: sha, offset });
+            return;
+          }
+
+          // PUT /__media/<sha>.part?offset=N
+          if (method === 'PUT' && rest.endsWith('.part')) {
+            const sha = rest.slice(0, -'.part'.length);
+            const offsetParam = parsedUrl.searchParams.get('offset');
+            const offset = offsetParam === null ? 0 : Number(offsetParam);
+            const result = await mediaStore.appendPartStream(sha, offset, req);
+            sendJson(res, 200, { ok: true, sha256: sha, ...result });
+            return;
+          }
+
+          // POST /__media/<sha>/commit
+          if (method === 'POST' && rest.endsWith('/commit')) {
+            const sha = rest.slice(0, -'/commit'.length);
+            const raw = await readRequestBody(req);
+            const parsed = JSON.parse(raw || '{}');
+            const result = await mediaStore.commitPart(
+              sha,
+              Number(parsed?.size),
+              String(parsed?.sha256 || ''),
+              typeof parsed?.mime === 'string' ? parsed.mime : undefined
+            );
+            sendJson(res, 200, { ok: true, ...result });
+            return;
+          }
+
+          // DELETE /__media/<sha>
+          if (method === 'DELETE' && !rest.includes('/')) {
+            mediaStore.deleteAsset(rest);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+        }
+
         if (pathname === '/__state/pubkey' && method === 'GET') {
           sendJson(res, 200, { jwk: store.getPublicKeyJwk() });
           return;
@@ -246,6 +330,10 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
         sendJson(res, 404, { error: 'Endpoint host tidak ditemukan' });
         return;
       } catch (err: any) {
+        if (err instanceof MediaStoreError) {
+          sendJson(res, err.statusCode, { error: err.message, code: err.code, ...err.extra });
+          return;
+        }
         const code = typeof err?.statusCode === 'number' ? err.statusCode : 400;
         sendJson(res, code, { error: err?.message || 'Permintaan tidak valid' });
         return;
@@ -327,6 +415,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
   return {
     server,
     store,
+    mediaStore,
     hostToken,
     start: () =>
       new Promise((resolveStart, rejectStart) => {
