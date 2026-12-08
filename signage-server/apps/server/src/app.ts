@@ -22,6 +22,7 @@ import { ManifestService } from './manifest/service.js';
 import { RealtimeService } from './realtime/service.js';
 import { MediaService } from './media/service.js';
 import { UpdatesService, ReleaseServiceError } from './updates/service.js';
+import { EnrollmentService } from './provisioning/enrollment.js';
 import { OpsService } from './ops/service.js';
 import { createDeviceAuthMiddleware } from './device-auth/middleware.js';
 import {
@@ -92,6 +93,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   const realtimeService = new RealtimeService(db, keyService, manifestService);
   const mediaService = new MediaService(db, config.STORAGE_DIR);
   const updatesService = new UpdatesService(config.RELEASE_SIGNING_KEY, config.STORAGE_DIR);
+  const enrollmentService = new EnrollmentService(config.STORAGE_DIR);
   const opsService = new OpsService(db);
 
   const ensureInitialAdmin = async () => {
@@ -425,6 +427,63 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       });
     }
     return { ok: true, latest: updatesService.getLatestUpdate(platform, channel) };
+  });
+
+  // S2-4: Admin Provisioning Enrollment Token CRUD
+  app.get('/api/v1/provisioning/tokens', async () => {
+    return { tokens: enrollmentService.listTokens() };
+  });
+
+  app.post('/api/v1/provisioning/tokens', async (req, reply) => {
+    const user = await getSessionUser(req);
+    const body = (req.body || {}) as any;
+    const groupId = body.group_id ? String(body.group_id).trim() : null;
+    if (groupId) {
+      const grp = await db.getGroupById(groupId);
+      if (!grp) {
+        return reply.status(404).send({ error: `Group ${groupId} tidak ditemukan` });
+      }
+    }
+    const created = enrollmentService.createToken({
+      group_id: groupId,
+      name_prefix: body.name_prefix ? String(body.name_prefix) : null,
+      max_uses: body.max_uses !== undefined ? Number(body.max_uses) : 1,
+      ttl_minutes: body.ttl_minutes !== undefined ? Number(body.ttl_minutes) : 60,
+      created_by: user?.id || 'admin'
+    });
+    if (user) {
+      await db.saveAudit({
+        id: randomUUID(),
+        user_id: user.id,
+        action: 'provisioning.token.create',
+        target_type: 'enrollment_token',
+        target_id: created.id,
+        details: { group_id: created.group_id, max_uses: created.max_uses, expires_at: created.expires_at },
+        ts: Date.now()
+      });
+    }
+    return reply.status(201).send(created);
+  });
+
+  app.delete('/api/v1/provisioning/tokens/:id', async (req, reply) => {
+    const user = await getSessionUser(req);
+    const { id } = req.params as { id: string };
+    const revoked = enrollmentService.revokeToken(id);
+    if (!revoked) {
+      return reply.status(404).send({ error: 'Enrollment token tidak ditemukan' });
+    }
+    if (user) {
+      await db.saveAudit({
+        id: randomUUID(),
+        user_id: user.id,
+        action: 'provisioning.token.revoke',
+        target_type: 'enrollment_token',
+        target_id: id,
+        details: {},
+        ts: Date.now()
+      });
+    }
+    return { ok: true };
   });
 
   // Helper to get authenticated session user
@@ -899,6 +958,38 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       reply.status(400).send({ error: 'Validation failed', details: parse.error.format() });
       return;
     }
+
+    // S2-4: Jika enrollment_token disertakan, validasi & konsumsi sekali pakai/berumur -> auto-pair ke grup target
+    if (parse.data.enrollment_token) {
+      const consumed = enrollmentService.consumeToken(parse.data.enrollment_token);
+      if (!consumed.valid || !consumed.tokenRecord) {
+        reply.status(401).send({
+          error: `Enrollment token tidak valid (${consumed.reason || 'invalid'})`,
+          code: 'invalid_enrollment_token'
+        });
+        return;
+      }
+      const regRes = await pairingService.register(parse.data);
+      const preferredName =
+        parse.data.node_name ||
+        (consumed.tokenRecord.name_prefix
+          ? `${consumed.tokenRecord.name_prefix}-${regRes.device_id.slice(0, 6).toUpperCase()}`
+          : `Screen-${regRes.device_id.slice(0, 6).toUpperCase()}`);
+      const autoPaired = await pairingService.autoPairDeviceToGroup({
+        deviceId: regRes.device_id,
+        nodeName: preferredName,
+        groupId: consumed.tokenRecord.group_id,
+        pinVerifier: parse.data.pin_verifier
+      });
+      await manifestService.invalidateManifest(autoPaired.screen_id).catch(() => {});
+      reply.status(201).send({
+        ...regRes,
+        auto_paired: true,
+        ...autoPaired
+      });
+      return;
+    }
+
     const res = await pairingService.register(parse.data);
     reply.status(201).send(res);
   });

@@ -1,0 +1,12 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- S2-4: Pasang berkas ini ke /etc/avahi/services/signage-server.service agar node N1-8 menemukan server lewat mDNS _signage._tcp -->
+<service-group>
+  <name replace-wildcards="yes">Digital Signage Server (%h)</name>
+  <service>
+    <type>_signage._tcp</type>
+    <port>443</port>
+    <txt-record>path=/</txt-record>
+    <txt-record>version=1.2</txt-record>
+  </service>
+</service-group>

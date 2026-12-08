@@ -267,6 +267,7 @@ export interface PairingRegisterRequest {
   mode: string;
   version: string;
   capabilities: Capabilities;
+  enrollment_token?: string;
 }
 
 export interface PairingRegisterResponse {

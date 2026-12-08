@@ -217,6 +217,64 @@ export class PairingService {
     });
   }
 
+  async autoPairDeviceToGroup(params: {
+    deviceId: string;
+    nodeName: string;
+    groupId: string | null;
+    pinVerifier?: any;
+  }): Promise<{
+    screen_id: string;
+    group_id: string | null;
+    device_token: string;
+    server_signing_keys: ReturnType<KeyService['getKeyInfo']>[];
+  }> {
+    return await this.db.withTransaction(async (tx) => {
+      const device = await tx.getDeviceById(params.deviceId);
+      if (!device) {
+        throw new Error('Perangkat tidak ditemukan saat auto-pairing');
+      }
+      const pairing = await tx.getPairingByDeviceId(params.deviceId);
+      const screenId = `screen-${randomUUID().slice(0, 8)}`;
+      const deviceToken = `dev_tok_${randomBytes(32).toString('hex')}`;
+
+      device.token_hash = hashDeviceToken(deviceToken);
+      delete device.raw_token;
+      await tx.saveDevice(device);
+
+      this.pendingIssuedTokens.set(device.id, {
+        token: deviceToken,
+        expiresAt: Date.now() + PAIRING_CODE_EXPIRY_MINUTES * 60 * 1000
+      });
+
+      if (pairing) {
+        pairing.used = true;
+        delete pairing.device_token;
+        await tx.savePairing(pairing);
+      }
+
+      await tx.saveScreen({
+        id: screenId,
+        name: params.nodeName || `Screen ${screenId}`,
+        group_id: params.groupId,
+        orientation: 'landscape',
+        timezone: 'Asia/Jakarta',
+        critical: false,
+        device_id: device.id,
+        status: 'offline',
+        capabilities: device.capabilities,
+        pin_verifier: params.pinVerifier || null,
+        created_at: Date.now()
+      });
+
+      return {
+        screen_id: screenId,
+        group_id: params.groupId,
+        device_token: deviceToken,
+        server_signing_keys: [this.keyService.getKeyInfo()]
+      };
+    });
+  }
+
   async revokeDevice(deviceId: string): Promise<boolean> {
     return await this.db.withTransaction(async (tx) => {
       const device = await tx.getDeviceById(deviceId);

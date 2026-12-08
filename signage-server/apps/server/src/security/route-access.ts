@@ -106,7 +106,12 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
   // S2-2: Release Feed & Rollback Management (Admin only)
   'GET /api/v1/releases': 'session:admin',
   'POST /api/v1/releases': 'session:admin',
-  'DELETE /api/v1/releases/:platform/:channel/:version': 'session:admin'
+  'DELETE /api/v1/releases/:platform/:channel/:version': 'session:admin',
+
+  // S2-4: Enrollment Token Provisioning (Admin only)
+  'GET /api/v1/provisioning/tokens': 'session:admin',
+  'POST /api/v1/provisioning/tokens': 'session:admin',
+  'DELETE /api/v1/provisioning/tokens/:id': 'session:admin'
 };
 
 /**

@@ -267,7 +267,8 @@ export const pairingRegisterRequestSchema = z.object({
   platform: z.string().min(1),
   mode: z.string().min(1),
   version: z.string().min(1),
-  capabilities: capabilitiesSchema
+  capabilities: capabilitiesSchema,
+  enrollment_token: z.string().min(1).optional()
 });
 
 export const pairingRegisterResponseSchema = z.object({
