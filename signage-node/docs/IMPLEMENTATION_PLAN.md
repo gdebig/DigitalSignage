@@ -117,9 +117,13 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     2. Ekstrak helper `attemptVideoAutoplay()` di `apps/web/src/autoplay.ts` dan pakai di `apps/web/src/main.ts`; perkuat `deploy/linux/signage-kiosk.sh` agar mendukung `SIGNAGE_BROWSER_BIN` untuk harness uji serta regex `sed -E` toleran spasi pada `exited_cleanly`/`exit_type`.
     3. Jalankan `pnpm build:web`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `[x]`, dan commit `N0-7`.
 
-- [ ] **N0-8 Cadangan tampilan & lewati item rusak** (N-08/AN-20; `renderer.ts`, `scheduler.ts`)
+- [x] **N0-8 Cadangan tampilan & lewati item rusak** (N-08/AN-20; `renderer.ts`, `scheduler.ts`)
   - Item gagal (error elemen media, gagal muat) dilewati ≤ 2 dtk, `error_count++`, event `render_error`; bila playlist kosong/semua gagal → `fallback.html` (iframe lokal atau route `/fallback`).
   - Selesai bila: uji dengan aset rusak dan playlist kosong: layar tidak pernah kosong; `error_count` tercermin di heartbeat.
+  - **Rencana singkat N0-8 (2026-12-08):**
+    1. Tulis uji `packages/player-core/test/fallback-render.test.ts` lebih dulu (TDD Red): verifikasi (a) playlist kosong / semua item gagal merender iframe `/fallback.html` (tidak pernah layar kosong) & `apps/web/public/fallback.html` identik dengan `deploy/linux/fallback.html`; (b) item aset hilang/rusak atau elemen media `<video>`/`<img>` yang memancarkan `error` atau gagal muat melebihi batas `≤ 2000ms` (`attachMediaFailureGuard`) segera dilewati ke item sehat berikutnya, mencatat event `render_error`, dan menaikkan `error_count` yang tercermin di payload heartbeat; (c) manifest baru me-reset status item gagal.
+    2. Tambahkan `apps/web/public/fallback.html` dan rewrite `/fallback` → `/fallback.html` di `apps/web/vite.config.ts`; tambahkan penghitung `error_count` nyata di `TelemetryManager`; tambahkan pelacakan & lompatan item rusak (`reportItemFailure`) di `Scheduler`; tambahkan `renderFallback()`, callback `onRenderError`, dan `attachMediaFailureGuard()` (batas ≤ 2 dtk) di `Renderer`; hubungkan `PlayerCore.reportRenderError()` dan `apps/web/src/main.ts` (dengan penjaga `renderSeq` anti-race & pembersihan listener).
+    3. Jalankan `pnpm build:web`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `[x]`, dan commit `N0-8`.
 
 - [ ] **N0-9 Uji injeksi galat** (`tools/fault/`, skrip `pnpm test:fault`)
   - Skenario: T-18 (jam +1 jam), T-20 (server DB kosong), T-21 (`kill -9` berulang), T-22 (reconnect cepat), T-25 (manifest dimodifikasi; menunggu N1-5). Dijalankan terhadap `server-sim` dan, bila tersedia, server nyata.

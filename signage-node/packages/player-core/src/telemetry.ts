@@ -28,6 +28,7 @@ export class TelemetryManager {
   private currentManifestVersion = '';
   private nowPlayingItem: string | null = null;
   private startTime = Date.now();
+  private errorCount = 0;
 
   constructor(
     private net: NetAdapter,
@@ -56,6 +57,19 @@ export class TelemetryManager {
   setNowPlaying(itemId: string | null, manifestVersion: string) {
     this.nowPlayingItem = itemId;
     this.currentManifestVersion = manifestVersion;
+  }
+
+  incrementErrorCount(delta = 1): number {
+    this.errorCount += Math.max(0, delta);
+    return this.errorCount;
+  }
+
+  getErrorCount(): number {
+    return this.errorCount;
+  }
+
+  resetErrorCount(): void {
+    this.errorCount = 0;
   }
 
   async recordEvent(kind: any, detail: Record<string, any> = {}) {
@@ -107,7 +121,7 @@ export class TelemetryManager {
       free_bytes: freeBytes,
       cpu,
       mem,
-      error_count: 0,
+      error_count: this.errorCount,
       mode: this.deviceInfo.getMode(),
       uptime_s: Math.floor((Date.now() - this.startTime) / 1000)
     };

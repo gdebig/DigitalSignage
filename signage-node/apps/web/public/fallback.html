@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Digital Signage — Menunggu Konten</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #090d16;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .container {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 2rem;
+    }
+    .logo {
+      width: 96px;
+      height: 96px;
+      margin-bottom: 1.5rem;
+    }
+    h1 {
+      font-size: 1.75rem;
+      font-weight: 600;
+      color: #38bdf8;
+      margin-bottom: 0.75rem;
+      letter-spacing: 0.02em;
+    }
+    p {
+      font-size: 1.05rem;
+      color: #94a3b8;
+      max-width: 480px;
+      line-height: 1.5;
+    }
+    .dot {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #38bdf8;
+      margin-right: 0.5rem;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body>
+  <main class="container" role="status" aria-live="polite">
+    <svg class="logo" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <rect x="6" y="14" width="84" height="56" rx="8" stroke="#38bdf8" stroke-width="5" fill="#0f172a"/>
+      <polygon points="41,30 41,54 62,42" fill="#38bdf8"/>
+      <rect x="34" y="76" width="28" height="6" rx="3" fill="#334155"/>
+    </svg>
+    <h1><span class="dot"></span>Menunggu konten</h1>
+    <p>Layar Digital Signage aktif dan siap menayangkan playlist segera setelah konten tersedia.</p>
+  </main>
+</body>
+</html>

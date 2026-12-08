@@ -101,7 +101,11 @@ export class PlayerCore {
       this.config.serverUrl
     );
 
-    this.renderer = new Renderer(this.storage);
+    this.renderer = new Renderer(this.storage, {
+      onRenderError: (item, reason) => {
+        void this.reportRenderError(item, reason);
+      }
+    });
 
     this.sync = new SyncEngine(
       this.net,
@@ -232,6 +236,26 @@ export class PlayerCore {
 
   getAuthStatus(): AuthStatus {
     return this.sync.getAuthStatus();
+  }
+
+  /**
+   * N0-8: Melaporkan kegagalan render/media pada item aktif — melewati item segera,
+   * menaikkan `error_count` untuk heartbeat, dan mencatat event `render_error`.
+   */
+  async reportRenderError(item: ManifestItem, reason: string): Promise<boolean> {
+    const marked = this.scheduler.reportItemFailure(item.id);
+    if (!marked) {
+      return false;
+    }
+    this.telemetry.incrementErrorCount();
+    await this.telemetry.recordEvent('render_error', {
+      item_id: item.id,
+      type: item.type,
+      asset_id: item.asset_id ?? null,
+      reason,
+      manifest_version: this.sync.getActiveManifest()?.version || ''
+    });
+    return true;
   }
 
   async start() {

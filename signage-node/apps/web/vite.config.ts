@@ -1,8 +1,29 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 
 export interface ProxyTargets {
   httpTarget: string;
   wsTarget: string;
+}
+
+/**
+ * N0-8: Menyajikan route `/fallback` yang diarahkan ke berkas lokal statis `/fallback.html`.
+ */
+function fallbackRoutePlugin(): Plugin {
+  const rewrite = (req: { url?: string }, _res: unknown, next: () => void) => {
+    if (req.url === '/fallback' || req.url === '/fallback/') {
+      req.url = '/fallback.html';
+    }
+    next();
+  };
+  return {
+    name: 'signage-fallback-route',
+    configureServer(server) {
+      server.middlewares.use(rewrite);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(rewrite);
+    }
+  };
 }
 
 /**
@@ -39,6 +60,7 @@ export default defineConfig(({ mode }) => {
   const proxy = buildProxyConfig(process.env);
 
   return {
+    plugins: [fallbackRoutePlugin()],
     define: {
       // SN0-2 / ND-04: SIGNAGE_ALLOW_INSECURE hanya diteruskan pada mode development; produksi selalu kosong
       __SIGNAGE_ALLOW_INSECURE__: JSON.stringify(

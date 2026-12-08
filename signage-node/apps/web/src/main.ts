@@ -3,7 +3,9 @@ import {
   LockManager,
   ClockManager,
   SetupGuard,
-  validateSetupInput
+  validateSetupInput,
+  attachMediaFailureGuard,
+  DEFAULT_MEDIA_LOAD_TIMEOUT_MS
 } from '@signage/player-core';
 import { hashSha256Hex, type PinVerifier } from '@signage/protocol';
 import {
@@ -87,6 +89,7 @@ async function bootstrap() {
   const setupGuard = new SetupGuard(guardLock, isInitiallyPaired);
 
   let activePlayer: PlayerCore | null = null;
+  let activeMediaCleanup: (() => void) | null = null;
   let isPollingPairing = false;
   let pollAborted = false;
   let isStartingPlayer = false;
@@ -100,6 +103,10 @@ async function bootstrap() {
   }
 
   function stopActivePlayer() {
+    if (activeMediaCleanup) {
+      activeMediaCleanup();
+      activeMediaCleanup = null;
+    }
     if (activePlayer) {
       try {
         activePlayer.stop();
@@ -730,6 +737,7 @@ async function bootstrap() {
     }
 
     let currentRenderedItemId: string | null = null;
+    let renderSequence = 0;
     let hasUserInteracted = false;
     const audioBadge = document.getElementById('audio-unmute-badge');
 
@@ -767,10 +775,39 @@ async function bootstrap() {
       if (itemId !== null && itemId === currentRenderedItemId) {
         return;
       }
+      if (itemId === null && currentRenderedItemId === null && displayContent.querySelector('iframe[data-signage-fallback="true"]')) {
+        return;
+      }
+
+      if (activeMediaCleanup) {
+        activeMediaCleanup();
+        activeMediaCleanup = null;
+      }
+
       currentRenderedItemId = itemId;
+      const seq = ++renderSequence;
 
       const html = await player.renderer.renderItem(item);
+      if (seq !== renderSequence) {
+        return;
+      }
       displayContent.innerHTML = html;
+
+      if (item) {
+        const mediaEl = displayContent.querySelector(
+          'video, img, iframe:not([data-signage-fallback="true"])'
+        ) as HTMLElement | null;
+        if (mediaEl) {
+          activeMediaCleanup = attachMediaFailureGuard(
+            mediaEl as any,
+            item,
+            (failedItem, reason) => {
+              void player.reportRenderError(failedItem, reason);
+            },
+            { loadTimeoutMs: DEFAULT_MEDIA_LOAD_TIMEOUT_MS }
+          );
+        }
+      }
 
       const video = displayContent.querySelector('video') as HTMLVideoElement | null;
       if (video) {
