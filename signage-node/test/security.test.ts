@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { buildApp } from '../../signage-server/apps/server/src/app.js';
 import { loadConfig } from '../../signage-server/apps/server/src/config/index.js';
@@ -401,16 +401,21 @@ describe('SN0-4: Auto-Updater Disabled Until Verified Minisign (NF-08 / ND-17)',
   }
 
   it('fails if Tauri updater config/dependency or any automatic update check exists in node sources', () => {
-    // 1. tauri.conf.json MUST NOT declare plugins.updater or mock pubkey / /updates endpoint
+    // 1. Jika apps/desktop masih ada di pohon kode, tauri.conf.json & Cargo.toml wajib bebas updater
+    //    (bila sudah diarsipkan ke _unused_archive sesuai DEC-004, Tauri updater sepenuhnya absen)
     const tauriConfPath = resolve(process.cwd(), 'apps/desktop/src-tauri/tauri.conf.json');
-    const tauriConf = JSON.parse(readFileSync(tauriConfPath, 'utf-8'));
-    expect(tauriConf.plugins?.updater).toBeUndefined();
-    expect(JSON.stringify(tauriConf)).not.toContain('/updates/');
-    expect(JSON.stringify(tauriConf)).not.toContain('dW5pdC10ZXN0LXJlbGVhc2Utc2lnbmF0dXJlLXBsdWdpbi10YXVyaQ');
+    if (existsSync(tauriConfPath)) {
+      const tauriConf = JSON.parse(readFileSync(tauriConfPath, 'utf-8'));
+      expect(tauriConf.plugins?.updater).toBeUndefined();
+      expect(JSON.stringify(tauriConf)).not.toContain('/updates/');
+      expect(JSON.stringify(tauriConf)).not.toContain('dW5pdC10ZXN0LXJlbGVhc2Utc2lnbmF0dXJlLXBsdWdpbi10YXVyaQ');
+    }
 
-    // 2. Cargo.toml MUST NOT depend on tauri-plugin-updater
-    const cargoToml = readFileSync(resolve(process.cwd(), 'apps/desktop/src-tauri/Cargo.toml'), 'utf-8');
-    expect(cargoToml).not.toContain('tauri-plugin-updater');
+    const cargoTomlPath = resolve(process.cwd(), 'apps/desktop/src-tauri/Cargo.toml');
+    if (existsSync(cargoTomlPath)) {
+      const cargoToml = readFileSync(cargoTomlPath, 'utf-8');
+      expect(cargoToml).not.toContain('tauri-plugin-updater');
+    }
 
     // 3. Static scan across apps/ and packages/player-core/src for forbidden updater invocations
     const scanRoots = [

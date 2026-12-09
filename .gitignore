@@ -61,6 +61,11 @@ yarn-error.log*
 pnpm-debug.log*
 *.log
 
+# Archived / unused legacy artifacts (excluded from production & git)
+_unused_archive/
+signage-server/backups/
+signage-server/reports/sbom.cdx.json
+
 # Editor & OS files
 .DS_Store
 Thumbs.db
