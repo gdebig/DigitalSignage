@@ -4,10 +4,59 @@ import type { StorageAdapter } from './adapters.js';
 export const DEFAULT_FALLBACK_URL = '/fallback.html';
 export const DEFAULT_MEDIA_LOAD_TIMEOUT_MS = 2000;
 
+export type ContentProfile = 'strict' | 'web-enabled';
+
+/**
+ * SN1-2 / ND-11: Sanitasi ketat nilai atribut HTML agar data dari manifest/server
+ * tidak pernah memecah atribut atau menyuntikkan skrip.
+ */
+export function escapeHtmlAttr(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * SN1-2 / ND-11 / ND-12: Memvalidasi URL konten web (wajib https:// dan cocok domain_allowlist).
+ */
+export function isUrlAllowedByPolicy(rawUrl: string, allowlist: string[] = []): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname) return false;
+
+  for (const rawRule of allowlist) {
+    const rule = String(rawRule || '').trim().toLowerCase();
+    if (!rule) continue;
+    if (rule === '*') return true;
+    if (rule.startsWith('*.')) {
+      const suffix = rule.slice(2);
+      if (suffix && (hostname === suffix || hostname.endsWith(`.${suffix}`))) {
+        return true;
+      }
+    } else if (hostname === rule) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface RendererOptions {
   containerElement?: any;
   volume?: number; // 0-100
   fallbackUrl?: string;
+  contentProfile?: ContentProfile;
   onRenderError?: (item: ManifestItem, reason: string) => void;
 }
 
@@ -147,6 +196,7 @@ export class Renderer {
   private volume = 80;
   private activeManifest: Manifest | null = null;
   private fallbackUrl: string;
+  private contentProfile: ContentProfile;
   private onRenderError?: (item: ManifestItem, reason: string) => void;
 
   constructor(
@@ -157,7 +207,20 @@ export class Renderer {
       this.volume = options.volume;
     }
     this.fallbackUrl = options.fallbackUrl || DEFAULT_FALLBACK_URL;
+    this.contentProfile = options.contentProfile ?? 'strict';
     this.onRenderError = options.onRenderError;
+  }
+
+  setContentProfile(profile: ContentProfile) {
+    this.contentProfile = profile;
+  }
+
+  getContentProfile(): ContentProfile {
+    const manifestProfile = (this.activeManifest?.policy as any)?.content_profile;
+    if (manifestProfile === 'web-enabled' || manifestProfile === 'strict') {
+      return manifestProfile;
+    }
+    return this.contentProfile;
   }
 
   setManifest(manifest: Manifest | null) {
@@ -172,7 +235,7 @@ export class Renderer {
    * N0-8: Halaman cadangan lokal statis (`fallback.html`) agar layar tidak pernah kosong.
    */
   renderFallback(): string {
-    return `<iframe data-signage-fallback="true" src="${this.fallbackUrl}" title="Menunggu konten" style="width:100%;height:100%;border:none;background:#090d16;"></iframe>`;
+    return `<iframe data-signage-fallback="true" src="${escapeHtmlAttr(this.fallbackUrl)}" title="Menunggu konten" style="width:100%;height:100%;border:none;background:#090d16;"></iframe>`;
   }
 
   async renderItem(item: ManifestItem | null): Promise<string> {
@@ -180,12 +243,24 @@ export class Renderer {
       return this.renderFallback();
     }
 
-    if (item.type === 'web') {
+    if (item.type === 'web' || item.type === 'youtube') {
+      // ND-12: Profil bawaan adalah `strict` (konten web & YouTube nonaktif)
+      if (this.getContentProfile() !== 'web-enabled') {
+        this.onRenderError?.(item, 'web_disabled_in_strict_profile');
+        return this.renderFallback();
+      }
       if (!item.url) {
         this.onRenderError?.(item, 'missing_url');
         return this.renderFallback();
       }
-      return `<iframe src="${item.url}" sandbox="allow-scripts" style="width:100%;height:100%;border:none;"></iframe>`;
+      const allowlist = this.activeManifest?.policy?.domain_allowlist ?? [];
+      if (!isUrlAllowedByPolicy(item.url, allowlist)) {
+        this.onRenderError?.(item, 'url_not_allowed');
+        return this.renderFallback();
+      }
+      const safeSrc = escapeHtmlAttr(item.url.trim());
+      // ND-11: sandbox="allow-scripts" tanpa allow-same-origin/popups/forms/top-navigation
+      return `<iframe src="${safeSrc}" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="" style="width:100%;height:100%;border:none;"></iframe>`;
     }
 
     if (item.type === 'image' || item.type === 'video' || item.type === 'animation') {
@@ -203,11 +278,12 @@ export class Renderer {
         return this.renderFallback();
       }
 
+      const safeUri = escapeHtmlAttr(uri);
       if (item.type === 'image' || item.type === 'animation') {
-        return `<img src="${uri}" alt="Signage Media" style="width:100%;height:100%;object-fit:contain;background:#000;" />`;
+        return `<img src="${safeUri}" alt="Signage Media" style="width:100%;height:100%;object-fit:contain;background:#000;" />`;
       }
 
-      return `<video id="signage-active-video" src="${uri}" autoplay loop playsinline webkit-playsinline x5-playsinline preload="auto" disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback" style="width:100%;height:100%;object-fit:contain;background:#000;pointer-events:none;transform:translateZ(0);will-change:transform;backface-visibility:hidden;"></video>`;
+      return `<video id="signage-active-video" src="${safeUri}" autoplay loop playsinline webkit-playsinline x5-playsinline preload="auto" disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback" style="width:100%;height:100%;object-fit:contain;background:#000;pointer-events:none;transform:translateZ(0);will-change:transform;backface-visibility:hidden;"></video>`;
     }
 
     this.onRenderError?.(item, 'unsupported_type');

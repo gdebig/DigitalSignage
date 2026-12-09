@@ -20,8 +20,38 @@ import { attachHostWsProxy, handleHostNetFetch } from './net.js';
 import { LinuxCecDisplayPowerAdapter } from './display-power.js';
 import type { SdNotifyOptions } from './sd-notify.js';
 
-const HOST_INDEX_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+/**
+ * SN1-2 / ND-11: Bangun header CSP ketat untuk halaman player.
+ * Profil bawaan `strict` membatasi `frame-src 'self'` dan `connect-src 'self'`.
+ */
+export function buildHostCsp(options?: {
+  contentProfile?: 'strict' | 'web-enabled';
+  frameAllowlist?: string[];
+}): string {
+  const frameSources = ["'self'"];
+  if (options?.contentProfile === 'web-enabled' && Array.isArray(options.frameAllowlist)) {
+    for (const raw of options.frameAllowlist) {
+      const cleaned = String(raw || '').trim().toLowerCase();
+      if (/^[a-z0-9.*-]+$/.test(cleaned) && cleaned !== '*') {
+        frameSources.push(`https://${cleaned}`);
+      }
+    }
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "connect-src 'self'",
+    `frame-src ${frameSources.join(' ')}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'"
+  ].join('; ');
+}
+
+const HOST_INDEX_CSP = buildHostCsp({ contentProfile: 'strict' });
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
 const HOST_VERSION = '1.0.0';
