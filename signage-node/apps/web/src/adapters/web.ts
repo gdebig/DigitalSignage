@@ -10,7 +10,68 @@ import { p256 } from '@noble/curves/nist.js';
 
 export class WebNetAdapter implements NetAdapter {
   async fetch(url: string, init?: RequestInit) {
-    const res = await window.fetch(url, init);
+    let res: Response;
+    const isCrossOriginInBrowser = (() => {
+      if (typeof window === 'undefined' || !window.location?.origin) return false;
+      try {
+        const parsed = new URL(url, window.location.origin);
+        return (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          parsed.origin !== window.location.origin
+        );
+      } catch {
+        return false;
+      }
+    })();
+
+    // Pada mode dev/preview Vite (lintas-origin mis. :5174 -> :3000), arahkan lewat /__dev_proxy same-origin
+    // agar tidak diblokir CORS browser sementara signage-server tetap menonaktifkan CORS (SV-07).
+    if (isCrossOriginInBrowser) {
+      const method = (init?.method || 'GET').toUpperCase();
+      const forwardHeaders: Record<string, string> = {};
+      if (init?.headers) {
+        if (init.headers instanceof Headers) {
+          init.headers.forEach((v, k) => {
+            forwardHeaders[k] = v;
+          });
+        } else if (Array.isArray(init.headers)) {
+          for (const [k, v] of init.headers) {
+            forwardHeaders[k] = v;
+          }
+        } else {
+          for (const [k, v] of Object.entries(init.headers)) {
+            if (v !== undefined) forwardHeaders[k] = String(v);
+          }
+        }
+      }
+
+      const proxyHeaders: Record<string, string> = {
+        'X-Signage-Target-Url': url,
+        'X-Signage-Target-Method': method
+      };
+      if (Object.keys(forwardHeaders).length > 0) {
+        proxyHeaders['X-Signage-Target-Headers'] = JSON.stringify(forwardHeaders);
+      }
+
+      const proxyRes = await window.fetch('/__dev_proxy', {
+        method: 'POST',
+        headers: proxyHeaders,
+        body: method === 'GET' || method === 'HEAD' ? undefined : (init?.body ?? undefined)
+      });
+
+      if (proxyRes.headers.get('x-signage-proxy-error') === '1') {
+        let msg = `Proxy error (HTTP ${proxyRes.status})`;
+        try {
+          const errJson = await proxyRes.json();
+          if (errJson?.error) msg = errJson.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      res = proxyRes;
+    } else {
+      res = await window.fetch(url, init);
+    }
+
     const headersMap: Record<string, string> = {};
     res.headers.forEach((val, key) => {
       headersMap[key.toLowerCase()] = val;
@@ -26,6 +87,17 @@ export class WebNetAdapter implements NetAdapter {
   }
 
   createWebSocket(url: string, protocols?: string | string[]) {
+    if (typeof window !== 'undefined' && window.location?.host) {
+      try {
+        const parsed = new URL(url);
+        if (parsed.pathname === '/ws/player' && parsed.host !== window.location.host) {
+          const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+          return new window.WebSocket(`${wsProto}//${window.location.host}/ws/player`, protocols);
+        }
+      } catch {
+        // fallback ke URL asli
+      }
+    }
     return new window.WebSocket(url, protocols);
   }
 }
