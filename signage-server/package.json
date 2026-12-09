@@ -19,7 +19,7 @@
     "typecheck": "pnpm -r exec tsc --noEmit",
     "test": "vitest run",
     "test:contract": "vitest run packages/protocol/test/contract.test.ts",
-    "test:security": "vitest run apps/server/test/security.test.ts apps/server/test/auth-hardening.test.ts apps/server/test/rate-limit-tls-ws.test.ts apps/server/test/protocol-v12-request.test.ts apps/server/test/manifest-command-v12.test.ts apps/server/test/token-pairing-v12.test.ts apps/server/test/audit-security-alerts.test.ts apps/server/test/signing-key-rotation.test.ts apps/server/test/deploy-hardening.test.ts apps/server/test/security-ci.test.ts",
+    "test:security": "vitest run apps/server/test/security.test.ts apps/server/test/auth-hardening.test.ts apps/server/test/rate-limit-tls-ws.test.ts apps/server/test/protocol-v12-request.test.ts apps/server/test/manifest-command-v12.test.ts apps/server/test/token-pairing-v12.test.ts apps/server/test/audit-security-alerts.test.ts apps/server/test/signing-key-rotation.test.ts apps/server/test/deploy-hardening.test.ts apps/server/test/security-ci.test.ts apps/server/test/signed-updates-offline.test.ts apps/server/test/pentest-internal.test.ts",
     "test:fault": "vitest run tools/fault/fault.test.ts",
     "sbom": "node scripts/generate-sbom.mjs",
     "security:scan": "node scripts/secret-scan.mjs",
