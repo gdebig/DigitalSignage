@@ -182,11 +182,22 @@ export class PlayerCore {
         this.config.commandCallbacks?.onReset?.();
       },
       onScreenshot: async () => {
+        // SN1-10 / ND-18: screenshot dapat dimatikan per layar (`policy.screenshots === false`)
+        const activeManifest = this.sync.getActiveManifest();
+        if (activeManifest?.policy?.screenshots === false) {
+          return null;
+        }
         let b64: string | null = null;
         if (this.config.commandCallbacks?.onScreenshot) {
           b64 = await this.config.commandCallbacks.onScreenshot();
         }
         if (b64) {
+          // SN1-10 / ND-18: batas ukuran screenshot JPEG <= 2 MiB (base64 <= ~2.7 MiB)
+          const rawB64 = b64.includes(',') ? b64.slice(b64.indexOf(',') + 1) : b64;
+          const approxBytes = Math.ceil((rawB64.length * 3) / 4);
+          if (approxBytes > 2 * 1024 * 1024) {
+            return null;
+          }
           const capturedAt = Date.now();
           // 1. Send immediately via active authenticated WebSocket
           this.connection.sendWsMessage('screenshot', {

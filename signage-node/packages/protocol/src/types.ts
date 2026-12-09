@@ -191,6 +191,7 @@ export interface Policy {
   volume: number;
   free_space_min: string;
   power?: PowerPolicy;
+  screenshots?: boolean;
 }
 
 export interface SigningKeyInfo {

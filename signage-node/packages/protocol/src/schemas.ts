@@ -190,7 +190,8 @@ export const policySchema = z.object({
     .nullable(),
   volume: z.number().min(0).max(100),
   free_space_min: z.string().min(1),
-  power: powerPolicySchema.optional()
+  power: powerPolicySchema.optional(),
+  screenshots: z.boolean().optional()
 });
 
 export const manifestAssetSchema = z.object({

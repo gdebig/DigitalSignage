@@ -12,6 +12,31 @@ import { ensureSecureDir, writeAtomicSecureFile } from './storage.js';
 
 export const DEFAULT_MAX_EVENT_QUEUE = 1000;
 
+const SENSITIVE_QUEUE_KEY =
+  /^(?:.*(?:token|password|passwd|secret|pin|authorization|cookie|private_?key|x-signage-host|x-csrf-token|api_?key).*|d)$/i;
+
+function redactQueueValue(value: unknown, depth = 0): unknown {
+  if (depth > 16 || value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return value
+      .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED]')
+      .replace(/\b(?:dev_tok|poll_tok|enr_tok)_[A-Za-z0-9._-]+\b/g, '[REDACTED]')
+      .replace(/\b(Authorization\s*:\s*(?:Device|Bearer|Poll|Basic)\s+)[^\s,;"']+/gi, '$1[REDACTED]')
+      .replace(/([?&](?:token|access_token|device_token|secret|key|pin|auth|password)=)[^&#\s"']+/gi, '$1[REDACTED]');
+  }
+  if (Array.isArray(value)) {
+    return value.map((x) => redactQueueValue(x, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = SENSITIVE_QUEUE_KEY.test(k) ? '[REDACTED]' : redactQueueValue(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
 export interface QueuedEventItem {
   id: string;
   payload: {
@@ -116,8 +141,17 @@ export class HostEventQueue {
       return false; // idempoten: sudah ada
     }
 
-    this.items.push(item);
-    this.idSet.add(item.id);
+    const sanitizedItem: QueuedEventItem = {
+      id: item.id,
+      ts: item.ts,
+      payload: {
+        kind: item.payload.kind,
+        detail: (redactQueueValue(item.payload.detail ?? {}) as Record<string, any>) ?? {}
+      }
+    };
+
+    this.items.push(sanitizedItem);
+    this.idSet.add(sanitizedItem.id);
 
     if (this.items.length > this.maxItems) {
       while (this.items.length > this.maxItems) {
@@ -126,7 +160,7 @@ export class HostEventQueue {
       }
       this.rewriteAtomic();
     } else {
-      this.appendSingleLine(item);
+      this.appendSingleLine(sanitizedItem);
     }
     return true;
   }

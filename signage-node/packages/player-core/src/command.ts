@@ -33,7 +33,9 @@ export class CommandHandler {
       case 'cmd.screenshot':
         if (this.callbacks.onScreenshot) {
           const b64 = await this.callbacks.onScreenshot();
-          await this.telemetry.recordEvent('net_change', { action: 'screenshot_taken' });
+          await this.telemetry.recordEvent('net_change', {
+            action: b64 ? 'screenshot_taken' : 'screenshot_disabled'
+          });
         }
         break;
 

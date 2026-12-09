@@ -9,6 +9,7 @@ import {
 import type { NetAdapter, DeviceInfoAdapter, StorageAdapter } from './adapters.js';
 import type { ConnectionManager } from './connection.js';
 import type { SignerManager } from './signer.js';
+import { redactNodeSecrets } from './redaction.js';
 
 function generateUUID(): string {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {
@@ -94,9 +95,10 @@ export class TelemetryManager {
   }
 
   async recordEvent(kind: any, detail: Record<string, any> = {}) {
+    const safeDetail = redactNodeSecrets(detail ?? {});
     const item = {
       id: generateUUID(),
-      payload: { kind, detail },
+      payload: { kind, detail: safeDetail },
       ts: Date.now()
     };
 
