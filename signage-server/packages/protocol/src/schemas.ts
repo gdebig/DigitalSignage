@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PAIRING_CODE_LENGTH } from './constants.js';
 
 export const screenOrientationSchema = z.enum(['landscape', 'portrait']);
 
@@ -282,7 +283,7 @@ export const pairingRegisterRequestSchema = z.object({
 
 export const pairingRegisterResponseSchema = z.object({
   device_id: z.string().uuid().or(z.string().min(1)),
-  pairing_code: z.string().length(6),
+  pairing_code: z.string().length(PAIRING_CODE_LENGTH),
   qr_token: z.string().min(1),
   poll_token: z.string().min(1),
   expires_in: z.number().int().positive(),

@@ -294,7 +294,7 @@ export function createServerSim(options: SimOptions = {}) {
     reply.header('X-Server-Time', getServerTime());
     return {
       device_id: registeredDeviceId,
-      pairing_code: 'SIM123',
+      pairing_code: 'SIM12345',
       qr_token: 'qr-sim-token',
       poll_token: 'poll-sim-token',
       expires_in: 900

@@ -2047,15 +2047,15 @@ export default function App() {
           <form onSubmit={handlePairScreen} style={{ background: '#1e293b', padding: '2rem', borderRadius: '8px', width: '380px', border: '1px solid #334155' }}>
             <h3 style={{ marginBottom: '0.5rem', color: '#38bdf8' }}>Masukkan Kode Pairing Layar</h3>
             <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '1.25rem' }}>
-              Ketik 6 karakter kode pairing yang tampil di layar Web Player Node:
+              Ketik 8 karakter kode pairing yang tampil di layar Web Player Node:
             </p>
             <input
               type="text"
-              maxLength={6}
-              placeholder="CONTOH: 51A0F0"
+              maxLength={8}
+              placeholder="CONTOH: A7K3M9Q2"
               value={pairingCodeInput}
               onChange={(e) => setPairingCodeInput(e.target.value)}
-              style={{ width: '100%', padding: '0.75rem', textTransform: 'uppercase', fontSize: '1.4rem', textAlign: 'center', letterSpacing: '6px', background: '#0f172a', border: '1px solid #334155', color: '#38bdf8', fontWeight: 'bold', borderRadius: '6px', marginBottom: '1.5rem' }}
+              style={{ width: '100%', padding: '0.75rem', textTransform: 'uppercase', fontSize: '1.35rem', textAlign: 'center', letterSpacing: '4px', background: '#0f172a', border: '1px solid #334155', color: '#38bdf8', fontWeight: 'bold', borderRadius: '6px', marginBottom: '1.5rem' }}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
               <button
