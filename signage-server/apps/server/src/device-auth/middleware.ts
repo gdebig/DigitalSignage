@@ -139,9 +139,24 @@ export function createDeviceAuthMiddleware(db: Repository, options: DeviceAuthOp
       return;
     }
 
-    if (!verifyDeviceToken(token, device.token_hash)) {
+    const matchesCurrent = verifyDeviceToken(token, device.token_hash);
+    const matchesPreviousGrace =
+      !matchesCurrent &&
+      Boolean(device.previous_token_hash) &&
+      typeof device.previous_token_expires_at === 'number' &&
+      nowMs <= device.previous_token_expires_at &&
+      verifyDeviceToken(token, device.previous_token_hash);
+
+    if (!matchesCurrent && !matchesPreviousGrace) {
       deny(401, 'invalid_token', 'Invalid device token');
       return;
+    }
+
+    // SC-15: Saat perangkat mengonfirmasi pemakaian token baru, langsung akhiri masa tenggang token lama
+    if (matchesCurrent && device.previous_token_hash) {
+      device.previous_token_hash = null;
+      device.previous_token_expires_at = null;
+      void Promise.resolve(db.saveDevice(device)).catch(() => {});
     }
 
     // 3. Anti-replay nonce check (SC-05)

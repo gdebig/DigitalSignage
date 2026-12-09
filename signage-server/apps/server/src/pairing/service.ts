@@ -7,11 +7,15 @@ import type {
   PairingStatusResponse
 } from '@signage/protocol';
 import {
+  computeDeviceKeyFingerprint,
   PAIRING_CODE_ALPHABET,
   PAIRING_CODE_LENGTH,
   PAIRING_CODE_EXPIRY_MINUTES,
   PAIRING_LONG_POLL_TIMEOUT_SECONDS
 } from '@signage/protocol';
+
+export const TOKEN_ROTATION_INTERVAL_MS = 90 * 24 * 60 * 60 * 1000; // 90 hari (SC-15)
+export const TOKEN_ROTATION_GRACE_MS = 10 * 60 * 1000; // 10 menit (SC-15)
 import type { Device, Pairing } from '../db/types.js';
 import { hashDeviceToken } from '../security/secrets.js';
 
@@ -91,7 +95,8 @@ export class PairingService {
       pairing_code: code,
       qr_token: qrToken,
       poll_token: pollToken,
-      expires_in: expiresIn
+      expires_in: expiresIn,
+      key_fingerprint: computeDeviceKeyFingerprint(req.public_key as any)
     };
   }
 
@@ -139,10 +144,37 @@ export class PairingService {
     return { status: 'pending' };
   }
 
+  async lookupPairingFingerprint(codeOrToken: string): Promise<{
+    device_id: string;
+    key_fingerprint: string;
+    platform: string;
+    version: string;
+    expires_at: number;
+  } | null> {
+    const cleanCode = (codeOrToken || '').trim().toUpperCase();
+    let pairing = await this.db.getPairingByCode(cleanCode);
+    if (!pairing) {
+      pairing = await this.db.getPairingByQrToken((codeOrToken || '').trim());
+    }
+    if (!pairing || pairing.expires_at < Date.now()) {
+      return null;
+    }
+    const device = await this.db.getDeviceById(pairing.device_id);
+    if (!device) return null;
+    return {
+      device_id: device.id,
+      key_fingerprint: computeDeviceKeyFingerprint(device.public_key as any),
+      platform: device.platform,
+      version: device.version,
+      expires_at: pairing.expires_at
+    };
+  }
+
   async pairWithCodeOrToken(
     screenId: string,
-    codeOrToken: string
-  ): Promise<{ success: boolean; error?: string }> {
+    codeOrToken: string,
+    expectedFingerprint?: string
+  ): Promise<{ success: boolean; code?: string; error?: string; key_fingerprint?: string }> {
     return await this.db.withTransaction(async (tx) => {
       const cleanCode = (codeOrToken || '').trim().toUpperCase();
       let pairing = await tx.getPairingByCode(cleanCode);
@@ -164,6 +196,18 @@ export class PairingService {
       const device = await tx.getDeviceById(pairing.device_id);
       if (!device) {
         return { success: false, error: 'Perangkat (node) tidak ditemukan' };
+      }
+
+      const actualFp = computeDeviceKeyFingerprint(device.public_key as any);
+      if (expectedFingerprint !== undefined && expectedFingerprint !== null && String(expectedFingerprint).trim() !== '') {
+        const normalizedExpected = String(expectedFingerprint).trim().toUpperCase();
+        if (!constantTimeStringEqual(actualFp, normalizedExpected)) {
+          return {
+            success: false,
+            code: 'fingerprint_mismatch',
+            error: 'Sidik jari kunci perangkat tidak cocok. Periksa kembali 4 karakter pada layar perangkat.'
+          };
+        }
       }
 
       let screen = await tx.getScreenById(screenId);
@@ -196,6 +240,9 @@ export class PairingService {
       const deviceToken = `dev_tok_${randomBytes(32).toString('hex')}`;
       // SV-15 / SC-15: hanya simpan hash SHA-256 token di database; token plaintext hanya di RAM sementara saat handoff pairing
       device.token_hash = hashDeviceToken(deviceToken);
+      device.token_issued_at = Date.now();
+      device.previous_token_hash = null;
+      device.previous_token_expires_at = null;
       delete device.raw_token;
       await tx.saveDevice(device);
 
@@ -213,7 +260,7 @@ export class PairingService {
       screen.capabilities = device.capabilities;
       await tx.saveScreen(screen);
 
-      return { success: true };
+      return { success: true, key_fingerprint: actualFp };
     });
   }
 
@@ -238,6 +285,9 @@ export class PairingService {
       const deviceToken = `dev_tok_${randomBytes(32).toString('hex')}`;
 
       device.token_hash = hashDeviceToken(deviceToken);
+      device.token_issued_at = Date.now();
+      device.previous_token_hash = null;
+      device.previous_token_expires_at = null;
       delete device.raw_token;
       await tx.saveDevice(device);
 
@@ -272,6 +322,34 @@ export class PairingService {
         device_token: deviceToken,
         server_signing_keys: [this.keyService.getKeyInfo()]
       };
+    });
+  }
+
+  isTokenRotationDue(device: Device, now = Date.now()): boolean {
+    const issuedAt = device.token_issued_at ?? device.created_at;
+    return now - issuedAt >= TOKEN_ROTATION_INTERVAL_MS;
+  }
+
+  /**
+   * SC-15: Rotasi token perangkat (256-bit) dengan masa tenggang token lama 10 menit.
+   * Token baru TIDAK PERNAH disimpan dalam plaintext ke database.
+   */
+  async rotateDeviceToken(deviceId: string): Promise<{ newToken: string; graceExpiresAt: number } | null> {
+    return await this.db.withTransaction(async (tx) => {
+      const device = await tx.getDeviceById(deviceId);
+      if (!device || device.revoked_at) return null;
+      const now = Date.now();
+      const newToken = `dev_tok_${randomBytes(32).toString('hex')}`;
+      const graceExpiresAt = now + TOKEN_ROTATION_GRACE_MS;
+
+      device.previous_token_hash = device.token_hash || null;
+      device.previous_token_expires_at = device.token_hash ? graceExpiresAt : null;
+      device.token_hash = hashDeviceToken(newToken);
+      device.token_issued_at = now;
+      delete device.raw_token;
+      await tx.saveDevice(device);
+
+      return { newToken, graceExpiresAt };
     });
   }
 

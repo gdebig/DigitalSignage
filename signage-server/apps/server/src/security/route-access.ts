@@ -78,6 +78,8 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
   'DELETE /api/v1/screens/:id': 'session:admin',
   'POST /api/v1/screens/:id/pair': 'session:admin',
   'POST /api/v1/screens/:id/unpair': 'session:admin',
+  'POST /api/v1/screens/:id/rotate-token': 'session:admin',
+  'GET /api/v1/pairing/:code/fingerprint': 'session:admin',
   // Light commands allowed for contributor on allowed group; impactful commands restricted to admin in handler
   'POST /api/v1/screens/:id/commands': 'session:contributor',
 

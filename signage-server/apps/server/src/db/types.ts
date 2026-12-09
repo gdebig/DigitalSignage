@@ -127,6 +127,9 @@ export interface Device {
   id: string;
   public_key: JsonWebKey;
   token_hash?: string | null;
+  token_issued_at?: number;
+  previous_token_hash?: string | null;
+  previous_token_expires_at?: number | null;
   raw_token?: string | null;
   revoked_at?: number | null;
   platform: string;

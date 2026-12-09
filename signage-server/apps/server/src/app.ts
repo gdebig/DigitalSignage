@@ -1727,7 +1727,27 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     return { ok: true, message: `Playlist ${id} deleted` };
   });
 
+  // SK1-5 / SC-17: Pratinjau sidik jari kunci perangkat sebelum Admin menekan "Pasangkan"
+  app.get('/api/v1/pairing/:code/fingerprint', async (req, reply) => {
+    const rl = pairRateLimiter.consume(req.ip || 'unknown');
+    if (!rl.allowed) {
+      reply.header('Retry-After', String(rl.retryAfterSeconds)).status(429).send({
+        error: 'Terlalu banyak percobaan lookup pairing. Silakan coba lagi nanti.',
+        code: 'rate_limited'
+      });
+      return;
+    }
+    const { code } = req.params as { code: string };
+    const info = await pairingService.lookupPairingFingerprint(code);
+    if (!info) {
+      reply.status(404).send({ error: 'Kode pairing tidak ditemukan atau telah kedaluwarsa' });
+      return;
+    }
+    return info;
+  });
+
   app.post('/api/v1/screens/:id/pair', async (req, reply) => {
+    const user = getAuthUser(req);
     const rl = pairRateLimiter.consume(req.ip || 'unknown');
     if (!rl.allowed) {
       reply.header('Retry-After', String(rl.retryAfterSeconds)).status(429).send({
@@ -1737,35 +1757,97 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       return;
     }
     const { id } = req.params as { id: string };
-    const { code } = req.body as { code: string };
+    const { code, fingerprint } = (req.body || {}) as { code?: string; fingerprint?: string };
     if (!code) {
       reply.status(400).send({ error: 'Pairing code required' });
       return;
     }
-    const res = await pairingService.pairWithCodeOrToken(id, code);
+    const res = await pairingService.pairWithCodeOrToken(id, code, fingerprint);
     if (!res.success) {
-      reply.status(400).send({ error: res.error });
+      reply.status(400).send({ error: res.error, code: res.code });
       return;
     }
+    if (user) {
+      await db.saveAudit({
+        id: randomUUID(),
+        user_id: user.id,
+        action: 'screen.pair',
+        target_type: 'screen',
+        target_id: id,
+        details: { key_fingerprint: res.key_fingerprint || null },
+        ts: Date.now()
+      });
+    }
     await refreshScreenManifests(id);
-    return { ok: true, message: 'Screen paired successfully' };
+    return { ok: true, message: 'Screen paired successfully', key_fingerprint: res.key_fingerprint };
   });
 
   app.post('/api/v1/screens/:id/unpair', async (req, reply) => {
+    const user = getAuthUser(req);
     const { id } = req.params as { id: string };
     const screen = await db.getScreenById(id);
     if (!screen) {
       reply.status(404).send({ error: 'Screen not found' });
       return;
     }
-    if (screen.device_id) {
-      await pairingService.revokeDevice(screen.device_id);
+    const revokedDeviceId = screen.device_id;
+    if (revokedDeviceId) {
+      await pairingService.revokeDevice(revokedDeviceId);
+      // SK1-5 / SC-15 / SEC-T29: Tutup WS & SSE seketika (<= 2 dtk) dengan bye{revoked}
+      realtimeService.disconnectDevice(revokedDeviceId, 'revoked');
     }
     screen.device_id = null;
     screen.status = 'offline';
     await db.saveScreen(screen);
+    if (user) {
+      await db.saveAudit({
+        id: randomUUID(),
+        user_id: user.id,
+        action: 'screen.unpair',
+        target_type: 'screen',
+        target_id: id,
+        details: { device_id: revokedDeviceId || null },
+        ts: Date.now()
+      });
+    }
     await refreshScreenManifests(id);
     return { ok: true, message: 'Screen unpaired successfully' };
+  });
+
+  // SK1-5 / SC-15: Rotasi token perangkat (90 hari / on-demand Admin) melalui perintah bertanda tangan cmd.token.rotate
+  app.post('/api/v1/screens/:id/rotate-token', async (req, reply) => {
+    const user = getAuthUser(req);
+    const { id } = req.params as { id: string };
+    const screen = await db.getScreenById(id);
+    if (!screen) {
+      reply.status(404).send({ error: 'Screen not found' });
+      return;
+    }
+    if (!screen.device_id) {
+      reply.status(400).send({ error: 'Layar belum dipasangkan dengan perangkat player' });
+      return;
+    }
+    const rotated = await pairingService.rotateDeviceToken(screen.device_id);
+    if (!rotated) {
+      reply.status(400).send({ error: 'Perangkat tidak ditemukan atau telah dicabut' });
+      return;
+    }
+    const sent = await realtimeService.sendCommand(screen.id, 'cmd.token.rotate', {
+      new_token: rotated.newToken,
+      grace_expires_at: rotated.graceExpiresAt
+    });
+    if (user) {
+      await db.saveAudit({
+        id: randomUUID(),
+        user_id: user.id,
+        action: 'device.token.rotate',
+        target_type: 'device',
+        target_id: screen.device_id,
+        details: { screen_id: screen.id, sent, grace_expires_at: rotated.graceExpiresAt },
+        ts: Date.now()
+      });
+    }
+    return { ok: true, sent, grace_expires_at: rotated.graceExpiresAt };
   });
 
   app.post('/api/v1/screens/:id/commands', async (req, reply) => {

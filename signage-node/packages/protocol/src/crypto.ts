@@ -386,3 +386,21 @@ export function verifyCommandObject(
   const canonical = canonicalizeJson(cmdWithoutSig);
   return verifyP1363(publicKeyPemOrObj, canonical, sig.value);
 }
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+/**
+ * SC-17: Sidik jari 4 karakter Base32 dari SHA-256(public_key_jwk kanonik RFC 8785).
+ * Ditampilkan identik di layar node dan CMS untuk diverifikasi Admin sebelum menekan "Pasangkan".
+ */
+export function computeDeviceKeyFingerprint(publicKeyJwk: Record<string, any>): string {
+  const canonical = canonicalizeJson(publicKeyJwk);
+  const digestHex = hashSha256Hex(canonical);
+  // 20 bit pertama (5 hex char = 20 bit -> tepat 4 karakter Base32)
+  const first20Bits = parseInt(digestHex.slice(0, 5), 16);
+  let out = '';
+  for (let shift = 15; shift >= 0; shift -= 5) {
+    out += BASE32_ALPHABET[(first20Bits >> shift) & 0x1f];
+  }
+  return out;
+}

@@ -759,6 +759,53 @@ export class RealtimeService {
     });
   }
 
+  /**
+   * SK1-5 / SC-15 / SEC-T29: Tutup koneksi WS & SSE perangkat seketika saat dicabut (`bye{reason}`).
+   */
+  disconnectDevice(deviceId: string, reason: 'revoked' | 'frozen' | 'upgrade' = 'revoked'): boolean {
+    let disconnected = false;
+    const byeEnvelope: WsEnvelope = {
+      v: 1,
+      t: 'bye',
+      id: `bye-${randomUUID()}`,
+      ts: Date.now(),
+      p: { reason }
+    };
+
+    const client = this.clients.get(deviceId);
+    if (client) {
+      this.clients.delete(deviceId);
+      if (client.pingTimer) clearInterval(client.pingTimer);
+      if (client.helloTimer) clearTimeout(client.helloTimer);
+      try {
+        if (client.ws.readyState === client.ws.OPEN) {
+          client.ws.send(JSON.stringify(byeEnvelope));
+        }
+        if (client.ws.readyState === client.ws.OPEN || client.ws.readyState === client.ws.CONNECTING) {
+          client.ws.close(4003, reason);
+        } else if (client.ws.readyState !== client.ws.CLOSED) {
+          client.ws.terminate();
+        }
+      } catch {
+        try {
+          client.ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      disconnected = true;
+    }
+
+    const sseClient = this.sseClients.get(deviceId);
+    if (sseClient) {
+      this.writeSseEnvelope(sseClient, byeEnvelope);
+      this.closeSseClient(sseClient);
+      disconnected = true;
+    }
+
+    return disconnected;
+  }
+
   close() {
     if (this.offlineCheckInterval) {
       clearInterval(this.offlineCheckInterval);

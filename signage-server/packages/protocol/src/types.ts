@@ -280,6 +280,7 @@ export interface PairingRegisterResponse {
   qr_token: string;
   poll_token: string;
   expires_in: number;
+  key_fingerprint?: string;
 }
 
 export interface PairingStatusResponse {

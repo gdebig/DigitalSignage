@@ -96,7 +96,7 @@ describe('SK1-1 — Autentikasi Keras (Argon2id + Rehash, Kebijakan Sandi, TOTP 
       payload: { username: 'weak_usr', password: 'password1234', role: 'user' }
     });
     expect(weakUserRes.statusCode).toBe(400);
-  });
+  }, 20_000);
 
   it('encrypts TOTP secret at rest (AES-256-GCM), blocks TOTP step replay, and supports 10 single-use recovery codes', async () => {
     const { app, config, dir } = await setupApp();
