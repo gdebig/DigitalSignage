@@ -12,11 +12,14 @@ import { verifyDeviceToken } from '../security/secrets.js';
 import { MAX_PLAYER_REST_BODY_BYTES, MAX_PLAYER_UPLOAD_BODY_BYTES } from '../security/validation.js';
 import { createPublicKey } from 'node:crypto';
 
+import type { SecurityEventKind } from '../security/monitor.js';
+
 export const NONCE_TTL_SECONDS = CLOCK_SKEW_TOLERANCE_SECONDS * 2; // 10 menit (SC-05)
 
 export interface DeviceAuthOptions {
   sigV1DeprecationDate?: string;
   serverStartedAtSec?: number;
+  onSecurityEvent?: (kind: SecurityEventKind, meta: { actor?: string; ip?: string; detail?: Record<string, any> }) => void;
 }
 
 export function createDeviceAuthMiddleware(db: Repository, options: DeviceAuthOptions = {}) {
@@ -30,6 +33,21 @@ export function createDeviceAuthMiddleware(db: Repository, options: DeviceAuthOp
     reply.header('X-Server-Time', nowMs);
 
     const deny = (status: 401 | 404 | 409, code: AuthErrorCode, error: string) => {
+      if (options.onSecurityEvent) {
+        const actor = typeof req.headers['x-device-id'] === 'string' ? req.headers['x-device-id'] : undefined;
+        const ip = req.ip || 'unknown';
+        const kind: SecurityEventKind =
+          code === 'nonce_reused'
+            ? 'replay_detected'
+            : code === 'bad_signature'
+              ? 'bad_signature'
+              : code === 'clock_skew'
+                ? 'clock_skew'
+                : code === 'device_revoked'
+                  ? 'device_revoked_use'
+                  : 'auth_fail';
+        options.onSecurityEvent(kind, { actor, ip, detail: { code } });
+      }
       const body: AuthErrorBody = {
         error,
         code,

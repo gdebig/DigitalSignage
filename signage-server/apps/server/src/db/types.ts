@@ -194,6 +194,8 @@ export interface AuditRecord {
   target_id: string;
   details: Record<string, any>;
   ts: number;
+  prev_hash?: string;
+  entry_hash?: string;
 }
 
 export interface PendingCommand {

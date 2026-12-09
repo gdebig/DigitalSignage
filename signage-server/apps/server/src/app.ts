@@ -56,6 +56,8 @@ import {
   mergeScreenTelemetry
 } from './screens/diagnostics.js';
 import { registerSecurityHeaders } from './security/headers.js';
+import { verifyAuditChain } from './security/audit-chain.js';
+import { SecurityMonitor } from './security/monitor.js';
 import {
   isJsonDepthAllowed,
   playerEventBodySchema,
@@ -107,6 +109,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   const enrollmentService = new EnrollmentService(config.STORAGE_DIR);
   const opsService = new OpsService(db);
   const alertingService = new AlertingService(config.STORAGE_DIR);
+  const securityMonitor = new SecurityMonitor();
 
   const ensureInitialAdmin = async () => {
     const initialAdmin = await db.getUserByUsername(config.ADMIN_INITIAL_USERNAME);
@@ -236,7 +239,8 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   const deviceAuthMiddleware = createDeviceAuthMiddleware(db, {
     sigV1DeprecationDate: config.SIG_V1_DEPRECATION_DATE,
-    serverStartedAtSec: Math.floor(Date.now() / 1000)
+    serverStartedAtSec: Math.floor(Date.now() / 1000),
+    onSecurityEvent: (kind, meta) => securityMonitor.recordEvent(kind, meta)
   });
 
   // Helper to locate compiled CMS SPA dist directory
@@ -588,6 +592,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     const user = await db.getUserByUsername(normalizedUsername);
     if (!user || !authService.verifyPassword(String(password), user.password_hash)) {
       loginThrottle.recordFailure(normalizedUsername, clientIp);
+      securityMonitor.recordEvent('login_failed', {
+        actor: normalizedUsername,
+        ip: clientIp,
+        detail: { reason: 'invalid_credentials' }
+      });
       // Respons seragam (tanpa enumerasi keberadaan akun — SV-04 / SEC-T06)
       reply.status(401).send({ error: 'Username atau kata sandi tidak valid' });
       return;
@@ -597,10 +606,19 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       const mfaCheck = authService.verifyTotpWithReplayGuard(user, String(totp_code || ''));
       if (!mfaCheck.ok) {
         loginThrottle.recordFailure(normalizedUsername, clientIp);
+        securityMonitor.recordEvent('login_failed', {
+          actor: normalizedUsername,
+          ip: clientIp,
+          detail: { reason: 'invalid_totp' }
+        });
         reply.status(401).send({ error: 'Kode TOTP tidak valid atau belum diisi', mfa_required: true });
         return;
       }
       await db.saveUser(user);
+    }
+
+    if (user.role === 'admin') {
+      securityMonitor.recordAdminLoginIp(user.id, clientIp);
     }
 
     // SK1-1 / SV-04: Migrasi transparan hash sandi lawas (mis. scrypt) ke Argon2id saat login sukses
@@ -1938,6 +1956,31 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   app.get('/api/v1/audit', async () => {
     return await db.listAudit();
+  });
+
+  // SK1-6 / SV-20 / SEC-T12: Verifikasi integritas rantai hash audit_log
+  app.get('/api/v1/audit/verify', async () => {
+    const records = await db.listAudit();
+    const result = verifyAuditChain(records);
+    if (!result.ok) {
+      securityMonitor.recordEvent('audit_chain_tampered', {
+        detail: { brokenIndex: result.brokenIndex, brokenId: result.brokenId, reason: result.reason }
+      });
+    }
+    return result;
+  });
+
+  // SK1-6 / SV-21 / SC-21: Peringatan keamanan & event keamanan terbaru (Admin only)
+  app.get('/api/v1/security/alerts', async () => {
+    const records = await db.listAudit();
+    const auditChain = verifyAuditChain(records);
+    const securityAlerts = securityMonitor.evaluateAlerts(auditChain);
+    return {
+      generated_at: Date.now(),
+      audit_chain: auditChain,
+      security_alerts: securityAlerts,
+      recent_events: securityMonitor.listRecentEvents(100)
+    };
   });
 
   app.get('/api/v1/audit/me', async (req) => {

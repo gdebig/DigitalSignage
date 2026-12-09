@@ -105,8 +105,10 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
 
   // Audit & Proof-of-Play (SV-02: full audit Admin only; own audit all authenticated roles)
   'GET /api/v1/audit': 'session:admin',
+  'GET /api/v1/audit/verify': 'session:admin',
   'GET /api/v1/audit/me': 'session:user',
   'GET /api/v1/proofofplay': 'session:user',
+  'GET /api/v1/security/alerts': 'session:admin',
 
   // S2-2: Release Feed & Rollback Management (Admin only)
   'GET /api/v1/releases': 'session:admin',

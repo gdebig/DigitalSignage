@@ -15,6 +15,7 @@ import {
 import { basename } from 'node:path';
 import { safeJoin, safeJoinExistingFile } from '../security/safe-join.js';
 import { ensureSecureDir, hashDeviceToken } from '../security/secrets.js';
+import { sealAuditRecord } from '../security/audit-chain.js';
 import type { MaybePromise, Repository, RepositoryOptions } from './repository.js';
 import type {
   User,
@@ -960,9 +961,11 @@ export class JsonRepository implements Repository {
     return [...this.proofOfPlay];
   }
 
-  // Audit
+  // Audit (SK1-6 / SV-20: rantai hash SHA-256 tahan-ubah + redaksi otomatis SV-22)
   saveAudit(record: AuditRecord): void {
-    this.auditLogs.push(record);
+    const prevHash = this.auditLogs.length > 0 ? this.auditLogs[this.auditLogs.length - 1].entry_hash : null;
+    const sealed = sealAuditRecord(record, prevHash);
+    this.auditLogs.push(sealed);
     this.persist();
   }
 
