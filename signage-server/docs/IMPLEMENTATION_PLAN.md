@@ -107,7 +107,11 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
 **Gerbang K1:** SEC-T01..T29 hijau; `testssl.sh`, ZAP baseline, `nmap` bersih; `reports/k1.md`.
 
 ### K2 — Lanjutan
-- [ ] **SK2-1 Umpan update bertanda tangan** (SV-18): artefak + minisign luring; metadata `min_version/channel`; aktifkan kembali `/updates/*`. Pasangan: SN2-1.
+- [x] **SK2-1 Umpan update bertanda tangan** (SV-18): artefak + minisign luring; metadata `min_version/channel`; aktifkan kembali `/updates/*`. Pasangan: SN2-1.
+  - **Rencana singkat SK2-1 (2026-12-09):**
+    1. Tulis uji `apps/server/test/signed-updates-offline.test.ts` lebih dulu (TDD Red): (a) jalankan alat CLI luring `scripts/sign-release.mjs --keygen` (membuat kunci Ed25519 luring `0600`) dan `--key ... --artifact ... --min-version 1.5.0 --channel stable --version 2.1.0`; (b) boot `signage-server` HANYA dengan `RELEASE_SIGNING_PUBLIC_KEY` (tanpa kunci privat `RELEASE_SIGNING_KEY` di server); (c) unggah tanpa tanda tangan ditolak `400 missing_release_signature`, unggah dengan `min_version` diubah 1 karakter ditolak `400 invalid_release_signature`; (d) unggah bundle bertanda tangan luring diterima `201`, `GET /updates/linux-arm64/latest?channel=stable` mengembalikan metadata bertanda tangan dengan `min_version` & `channel`, dan `GET /updates/binaries/...` menyajikan artefak biner terverifikasi SHA-256.
+    2. Buat `scripts/sign-release.mjs` (alat penandatanganan Ed25519 luring); perluas `src/config/index.ts` (`RELEASE_SIGNING_PUBLIC_KEY`), `src/updates/service.ts` (mode public-key-only tanpa kunci privat di server, dukungan `min_version` & `rollback` dalam payload kanonik bertanda tangan), dan `src/app.ts` (teruskan `config.RELEASE_SIGNING_PUBLIC_KEY`).
+    3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-server`, tandai `SK2-1` `[x]`, dan commit `SK2-1`.
 - [ ] **SK2-2 Uji penetrasi internal + tinjauan model ancaman** (laporan `reports/pentest.md`); perbaiki temuan; ulangi tiap rilis mayor.
 
 ## Fase 0 — Hotfix ketahanan (kerjakan lebih dulu; node bergantung padanya)

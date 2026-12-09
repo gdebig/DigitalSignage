@@ -25,6 +25,8 @@ export interface ReleaseMetadata extends UpdatesResponse {
   sha256: string;
   size: number;
   filename: string;
+  min_version?: string;
+  rollback?: boolean;
   sig_alg: 'Ed25519';
   release_key_id: string;
 }
@@ -33,11 +35,13 @@ export interface PublishReleaseInput {
   platform: string;
   channel?: string;
   version: string;
+  min_version?: string;
   notes?: string;
   pub_date?: string;
   filename: string;
   artifact_base64: string;
   signature?: string;
+  rollback?: boolean;
   force_rollback?: boolean;
 }
 
@@ -84,6 +88,8 @@ export function buildCanonicalReleasePayload(meta: {
   sha256: string;
   size: number;
   filename: string;
+  min_version?: string;
+  rollback?: boolean;
 }): string {
   return canonicalizeJson({
     platform: meta.platform,
@@ -94,7 +100,9 @@ export function buildCanonicalReleasePayload(meta: {
     url: meta.url,
     sha256: meta.sha256,
     size: meta.size,
-    filename: meta.filename
+    filename: meta.filename,
+    ...(meta.min_version ? { min_version: meta.min_version } : {}),
+    ...(meta.rollback ? { rollback: true } : {})
   });
 }
 
@@ -131,7 +139,7 @@ export class UpdatesService {
   private readonly storePath: string | null;
   private releases: ReleaseMetadata[] = [];
 
-  constructor(releaseSigningKeyPem?: string, storageDir?: string) {
+  constructor(releaseSigningKeyPem?: string, storageDir?: string, releasePublicKeyPem?: string) {
     if (releaseSigningKeyPem && releaseSigningKeyPem.trim()) {
       try {
         const pem = releaseSigningKeyPem.replace(/\\n/g, '\n').trim();
@@ -145,6 +153,20 @@ export class UpdatesService {
       } catch {
         // Kunci rilis tidak valid -> biarkan nonaktif (fail-closed)
         this.releasePrivateKey = null;
+        this.releasePublicKeyPem = null;
+        this.releaseKeyId = null;
+      }
+    } else if (releasePublicKeyPem && releasePublicKeyPem.trim()) {
+      // SK2-1 / SV-18: Mode kunci publik saja (kunci privat disimpan luring)
+      try {
+        const pem = releasePublicKeyPem.replace(/\\n/g, '\n').trim();
+        const pubObj = createPublicKey(pem);
+        this.releasePublicKeyPem = pubObj.export({ type: 'spki', format: 'pem' }).toString();
+        this.releaseKeyId = createHash('sha256')
+          .update(this.releasePublicKeyPem)
+          .digest('hex')
+          .slice(0, 16);
+      } catch {
         this.releasePublicKeyPem = null;
         this.releaseKeyId = null;
       }
@@ -227,6 +249,11 @@ export class UpdatesService {
       throw new ReleaseServiceError(400, 'invalid_version', 'Versi rilis wajib berformat semver (mis. 1.2.0)');
     }
 
+    const minVersion = input.min_version !== undefined ? String(input.min_version).trim() : undefined;
+    if (minVersion !== undefined && minVersion.length > 0 && !SEMVER_REGEX.test(minVersion)) {
+      throw new ReleaseServiceError(400, 'invalid_min_version', 'min_version wajib berformat semver');
+    }
+
     const filename = basename(String(input.filename || '').trim());
     if (!VALID_FILENAME.test(filename)) {
       throw new ReleaseServiceError(400, 'invalid_filename', 'Nama berkas artefak rilis tidak valid');
@@ -251,11 +278,11 @@ export class UpdatesService {
       );
     }
 
-    if (!this.releasePrivateKey || !this.releasePublicKeyPem || !this.releaseKeyId) {
+    if (!this.releasePublicKeyPem || !this.releaseKeyId) {
       throw new ReleaseServiceError(
         503,
         'release_key_unconfigured',
-        'RELEASE_SIGNING_KEY (Ed25519 terpisah) belum dikonfigurasi pada server'
+        'RELEASE_SIGNING_PUBLIC_KEY / RELEASE_SIGNING_KEY (Ed25519 terpisah) belum dikonfigurasi pada server'
       );
     }
 
@@ -265,6 +292,7 @@ export class UpdatesService {
       : new Date().toISOString();
     const notes = String(input.notes || '').trim();
     const url = `/updates/binaries/${filename}`;
+    const rollbackFlag = Boolean(input.rollback);
 
     const unsigned = {
       platform,
@@ -275,7 +303,9 @@ export class UpdatesService {
       url,
       sha256,
       size: artifactBuf.length,
-      filename
+      filename,
+      ...(minVersion ? { min_version: minVersion } : {}),
+      ...(rollbackFlag ? { rollback: true } : {})
     };
 
     let signature: string;
@@ -294,9 +324,15 @@ export class UpdatesService {
         );
       }
       signature = candidate.signature;
-    } else {
+    } else if (this.releasePrivateKey) {
       const payload = buildCanonicalReleasePayload(unsigned);
       signature = cryptoSign(null, Buffer.from(payload, 'utf8'), this.releasePrivateKey).toString('base64url');
+    } else {
+      throw new ReleaseServiceError(
+        400,
+        'missing_release_signature',
+        'Server hanya memegang kunci publik rilis; tanda tangan Ed25519 luring wajib disertakan'
+      );
     }
 
     // Simpan artefak biner atomik di storageDir/releases/artifacts/<filename>

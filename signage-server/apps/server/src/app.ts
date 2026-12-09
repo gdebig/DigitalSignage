@@ -108,7 +108,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     maxConnectionsTotal: config.WS_MAX_CONNECTIONS_TOTAL ?? 500
   });
   const mediaService = new MediaService(db, config.STORAGE_DIR);
-  const updatesService = new UpdatesService(config.RELEASE_SIGNING_KEY, config.STORAGE_DIR);
+  const updatesService = new UpdatesService(
+    config.RELEASE_SIGNING_KEY,
+    config.STORAGE_DIR,
+    config.RELEASE_SIGNING_PUBLIC_KEY
+  );
   const enrollmentService = new EnrollmentService(config.STORAGE_DIR);
   const opsService = new OpsService(db);
   const alertingService = new AlertingService(config.STORAGE_DIR);

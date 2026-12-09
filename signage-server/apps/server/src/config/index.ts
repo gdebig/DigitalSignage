@@ -73,6 +73,8 @@ const envSchema = z.object({
   ADMIN_INITIAL_USERNAME: z.string().default('admin'),
   ADMIN_INITIAL_PASSWORD: z.string().default('Admin123456!'),
   RELEASE_SIGNING_KEY: z.string().optional(),
+  // SK2-1 / SV-18: Kunci publik Ed25519 rilis saja (kunci privat disimpan luring)
+  RELEASE_SIGNING_PUBLIC_KEY: z.string().optional(),
   // SV-08: Daftar IP/CIDR reverse proxy tepercaya (dipisah koma); kosong = nonaktif (jangan pernah true/*)
   TRUST_PROXY: z.string().optional().default(''),
   // SV-07: Daftar origin CORS eksplisit (dipisah koma); kosong = CORS nonaktif total
