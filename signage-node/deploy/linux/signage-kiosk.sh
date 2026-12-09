@@ -129,6 +129,9 @@ while [[ "$STOP_REQUESTED" -eq 0 ]]; do
     --disable-infobars \
     --no-first-run \
     --disable-session-crashed-bubble \
+    --disable-pinch \
+    --overscroll-history-navigation=0 \
+    --disable-features=Translate,InfobarForExtensionInstall \
     --autoplay-policy=no-user-gesture-required \
     --check-for-update-interval=31536000 \
     --password-store=basic \

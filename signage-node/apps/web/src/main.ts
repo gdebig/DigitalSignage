@@ -29,6 +29,9 @@ import {
   fetchHostProvisioning
 } from './adapters/host.ts';
 import { attemptVideoAutoplay } from './autoplay.ts';
+import { installKioskEscapeGuard } from './kiosk-guard.ts';
+
+installKioskEscapeGuard(document);
 
 declare const __SIGNAGE_ALLOW_INSECURE__: string | undefined;
 

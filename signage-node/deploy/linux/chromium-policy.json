@@ -1,0 +1,32 @@
+{
+  "URLBlocklist": [
+    "*",
+    "chrome://*",
+    "view-source:*",
+    "file://*",
+    "javascript:*"
+  ],
+  "URLAllowlist": [
+    "http://127.0.0.1:5174/*"
+  ],
+  "DeveloperToolsAvailability": 2,
+  "ExtensionInstallBlocklist": [
+    "*"
+  ],
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "PrintingEnabled": false,
+  "AllowFileSelectionDialogs": false,
+  "DefaultGeolocationSetting": 2,
+  "DefaultNotificationsSetting": 2,
+  "DefaultWebUsbGuardSetting": 2,
+  "DefaultSerialGuardSetting": 2,
+  "DefaultSensorsSetting": 2,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false,
+  "TranslateEnabled": false,
+  "IncognitoModeAvailability": 1,
+  "SafeBrowsingEnabled": false
+}
