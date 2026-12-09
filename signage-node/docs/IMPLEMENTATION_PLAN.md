@@ -87,7 +87,11 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
 **Gerbang K1 node:** SEC-T30..T44 hijau pada profil A dan B; `lynis` ≥ 75; `reports/k1-<profil>.md`.
 
 ### K2
-- [ ] **SN2-1 Updater terverifikasi** (ND-17): minisign dengan kunci tertanam, anti-downgrade, rollback; pasangan SK2-1.
+- [x] **SN2-1 Updater terverifikasi** (ND-17): minisign dengan kunci tertanam, anti-downgrade, rollback; pasangan SK2-1.
+  - **Rencana singkat SN2-1 (2026-12-09):**
+    1. Tulis uji `apps/host/test/verified-updater-k2.test.ts` (`SEC-T42`) lebih dulu (TDD Red): (a) integrasi end-to-end dengan `signage-server` `SK2-1` (mode public-key-only): mengunduh rilis bertanda tangan luring, memverifikasi dengan kunci publik tertanam di node (menolak kunci asing/server terkompromi), menegakkan `min_version` (`1.2.0 < 1.5.0` ditolak), menunda di luar jendela pemeliharaan (`02:00–04:00`), dan memasang atomik di dalam jendela pemeliharaan; (b) mengizinkan rollback bertanda tangan (`rollback: true`) sementara menolak downgrade biasa; (c) memverifikasi interval cek 6 jam ber-jitter (`computeNextUpdateCheckMs`) dan dukungan verifikasi format minisign Ed25519 (`verifyMinisignEd25519`).
+    2. Perluas `apps/host/src/updater.ts`: sertakan `min_version` & `rollback` dalam payload kanonik `verifySignedReleaseBundle`, tambahkan pengecekan `min_version` & izin `rollback` bertanda tangan pada `applyRelease()`, tambahkan `verifyMinisignEd25519()`, `isWithinMaintenanceWindow()`, `computeNextUpdateCheckMs()`, dan `checkAndApplyFromFeed()` pada `LinuxReleaseUpdater` (tanpa mengaktifkan Tauri updater agar `SN0-4` tetap 100% hijau).
+    3. Tambahkan `apps/host/test/verified-updater-k2.test.ts` ke `pnpm test:security` di `signage-node/package.json`, jalankan verifikasi penuh (`build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault`), tandai `SN2-1` `[x]`, dan commit `SN2-1`.
 - [ ] **SN2-2 TPM 2.0 (profil B, opsional)** (ND-06): segel kunci perangkat ke TPM.
 - [ ] **SN2-3 Uji penetrasi fisik** (kiosk escape, USB, kabel) dan laporan.
 

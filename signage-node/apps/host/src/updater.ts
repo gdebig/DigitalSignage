@@ -24,6 +24,8 @@ export interface SignedReleaseBundle {
   platform: string;
   channel: 'stable' | 'canary';
   version: string;
+  min_version?: string;
+  rollback?: boolean;
   pub_date: string;
   notes: string;
   url: string;
@@ -32,6 +34,26 @@ export interface SignedReleaseBundle {
   filename: string;
   signature: string;
   sig_alg: 'Ed25519';
+}
+
+export interface MaintenanceWindow {
+  start: string; // HH:MM
+  end: string; // HH:MM
+  tz?: string;
+}
+
+export interface FeedCheckOptions {
+  feedUrl: string;
+  baseUrl?: string;
+  fetchImpl?: (url: string) => Promise<Response>;
+  maintenanceWindow?: MaintenanceWindow;
+  nowMs?: number;
+}
+
+export interface FeedCheckResult {
+  status: 'up_to_date' | 'applied' | 'deferred' | 'rejected' | 'no_update';
+  version?: string;
+  reason?: string;
 }
 
 export interface UpdateStateRecord {
@@ -76,6 +98,108 @@ function compareSemver(a: string, b: string): number {
   return preA!.localeCompare(preB!, undefined, { numeric: true });
 }
 
+const UPDATE_CHECK_BASE_INTERVAL_MS = 6 * 3600 * 1000;
+const UPDATE_CHECK_JITTER_RATIO = 0.1;
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+/**
+ * SN2-1 / ND-17: Menghitung jeda pemeriksaan pembaruan 6 jam ± 10% jitter.
+ */
+export function computeNextUpdateCheckMs(rng: () => number = Math.random): number {
+  const clamped = Math.min(1, Math.max(0, rng()));
+  const factor = 1 + (clamped * 2 - 1) * UPDATE_CHECK_JITTER_RATIO;
+  return Math.round(UPDATE_CHECK_BASE_INTERVAL_MS * factor);
+}
+
+function parseHhMmToMinutes(hhmm: string): number | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(hhmm || '').trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/**
+ * SN2-1 / ND-17: Memeriksa apakah waktu saat ini berada di dalam jendela pemeliharaan.
+ * Mendukung jendela normal (02:00-04:00) maupun lintas tengah malam (23:00-03:00).
+ */
+export function isWithinMaintenanceWindow(
+  window: MaintenanceWindow | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!window) return true;
+  const startMin = parseHhMmToMinutes(window.start);
+  const endMin = parseHhMmToMinutes(window.end);
+  if (startMin === null || endMin === null) return false;
+
+  const tz = window.tz || 'UTC';
+  let hour = 0;
+  let minute = 0;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit'
+    }).formatToParts(new Date(nowMs));
+    hour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0) % 24;
+    minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+  } catch {
+    const d = new Date(nowMs);
+    hour = d.getUTCHours();
+    minute = d.getUTCMinutes();
+  }
+  const nowMin = hour * 60 + minute;
+  if (startMin <= endMin) {
+    return nowMin >= startMin && nowMin < endMin;
+  }
+  return nowMin >= startMin || nowMin < endMin;
+}
+
+function extractFirstPayloadLine(minisignText: string): string | null {
+  for (const rawLine of String(minisignText || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('untrusted comment:') || line.startsWith('trusted comment:')) continue;
+    return line;
+  }
+  return null;
+}
+
+/**
+ * SN2-1 / ND-17: Verifikasi tanda tangan format minisign Ed25519 (pure Ed25519 `Ed`)
+ * menggunakan kunci publik minisign yang tertanam di paket node.
+ */
+export function verifyMinisignEd25519(
+  minisignPublicKeyText: string,
+  message: Buffer | Uint8Array,
+  minisignSignatureText: string
+): boolean {
+  try {
+    const pubLine = extractFirstPayloadLine(minisignPublicKeyText);
+    const sigLine = extractFirstPayloadLine(minisignSignatureText);
+    if (!pubLine || !sigLine) return false;
+
+    const pubBuf = Buffer.from(pubLine, 'base64');
+    const sigBuf = Buffer.from(sigLine, 'base64');
+    // Minisign pubkey: 2 byte alg ('Ed') + 8 byte keyId + 32 byte raw Ed25519 pubkey = 42 byte
+    // Minisign sig:    2 byte alg ('Ed') + 8 byte keyId + 64 byte Ed25519 sig      = 74 byte
+    if (pubBuf.length !== 42 || sigBuf.length !== 74) return false;
+    if (pubBuf.subarray(0, 2).toString('ascii') !== 'Ed') return false;
+    if (sigBuf.subarray(0, 2).toString('ascii') !== 'Ed') return false;
+
+    const pubKeyId = pubBuf.subarray(2, 10);
+    const sigKeyId = sigBuf.subarray(2, 10);
+    if (!pubKeyId.equals(sigKeyId)) return false;
+
+    const rawPub32 = pubBuf.subarray(10, 42);
+    const rawSig64 = sigBuf.subarray(10, 74);
+    const spkiDer = Buffer.concat([ED25519_SPKI_PREFIX, rawPub32]);
+    const pubKeyObj = createPublicKey({ key: spkiDer, format: 'der', type: 'spki' });
+    return cryptoVerify(null, Buffer.from(message), pubKeyObj, rawSig64);
+  } catch {
+    return false;
+  }
+}
+
 export function verifySignedReleaseBundle(
   publicKeyPem: string,
   bundle: SignedReleaseBundle
@@ -93,7 +217,9 @@ export function verifySignedReleaseBundle(
       url: bundle.url,
       sha256: bundle.sha256,
       size: bundle.size,
-      filename: bundle.filename
+      filename: bundle.filename,
+      ...(bundle.min_version ? { min_version: bundle.min_version } : {}),
+      ...(bundle.rollback ? { rollback: true } : {})
     });
     const sigBuf = Buffer.from(bundle.signature, 'base64url');
     if (sigBuf.length === 0) return false;
@@ -176,9 +302,25 @@ export class LinuxReleaseUpdater {
       throw new Error(`Release artifact SHA-256 mismatch (expected ${bundle.sha256}, actual ${actualSha})`);
     }
 
-    // 3. Anti-downgrade
+    // 3. Anti-downgrade & verifikasi min_version (ND-17 / SEC-T42)
     const activeVersion = this.getActiveVersionFromSymlink();
-    if (!options.allowDowngrade && activeVersion !== '0.0.0' && compareSemver(bundle.version, activeVersion) <= 0) {
+    if (
+      bundle.min_version &&
+      activeVersion !== '0.0.0' &&
+      compareSemver(activeVersion, bundle.min_version) < 0
+    ) {
+      throw new Error(
+        `Release min_version requirement not met (active ${activeVersion} < required ${bundle.min_version})`
+      );
+    }
+
+    const signedRollbackAllowed = bundle.rollback === true;
+    if (
+      !options.allowDowngrade &&
+      !signedRollbackAllowed &&
+      activeVersion !== '0.0.0' &&
+      compareSemver(bundle.version, activeVersion) <= 0
+    ) {
       throw new Error(`Release version downgrade rejected (${bundle.version} <= ${activeVersion})`);
     }
 
@@ -293,6 +435,63 @@ export class LinuxReleaseUpdater {
       currentVersion: state.currentVersion,
       bootFailures: nextFailures
     };
+  }
+
+  /**
+   * SN2-1 / ND-17: Mengambil metadata rilis dari umpan terkonfigurasi, memverifikasi tanda tangan
+   * dengan kunci publik rilis yang TERTANAM di node, memeriksa `min_version` & jendela pemeliharaan,
+   * mengunduh artefak, dan memasangnya secara atomik.
+   */
+  async checkAndApplyFromFeed(opts: FeedCheckOptions): Promise<FeedCheckResult> {
+    const fetcher = opts.fetchImpl ?? fetch;
+    const res = await fetcher(opts.feedUrl);
+    if (res.status === 204 || res.status === 404) {
+      return { status: 'no_update' };
+    }
+    if (!res.ok) {
+      return { status: 'rejected', reason: `feed_http_${res.status}` };
+    }
+
+    const bundle = (await res.json()) as SignedReleaseBundle;
+    // 1. Verifikasi tanda tangan terhadap kunci publik tertanam SEBELUM mengunduh artefak
+    if (!verifySignedReleaseBundle(this.options.releasePublicKeyPem, bundle)) {
+      return { status: 'rejected', reason: 'invalid_release_signature' };
+    }
+
+    const activeVersion = this.getActiveVersionFromSymlink();
+    if (bundle.min_version && activeVersion !== '0.0.0' && compareSemver(activeVersion, bundle.min_version) < 0) {
+      return {
+        status: 'rejected',
+        reason: `min_version_not_met:${activeVersion}<${bundle.min_version}`
+      };
+    }
+
+    if (!bundle.rollback && activeVersion !== '0.0.0' && compareSemver(bundle.version, activeVersion) <= 0) {
+      return { status: 'up_to_date', version: activeVersion };
+    }
+
+    // 2. Hormati jendela pemeliharaan agar layar aktif tidak terganggu saat jam operasional
+    if (opts.maintenanceWindow && !isWithinMaintenanceWindow(opts.maintenanceWindow, opts.nowMs ?? Date.now())) {
+      return { status: 'deferred', version: bundle.version, reason: 'outside_maintenance_window' };
+    }
+
+    // 3. Unduh artefak biner & terapkan secara atomik
+    const artifactUrl = /^https?:\/\//i.test(bundle.url)
+      ? bundle.url
+      : `${(opts.baseUrl || new URL(opts.feedUrl).origin).replace(/\/+$/, '')}${bundle.url.startsWith('/') ? '' : '/'}${bundle.url}`;
+
+    const binRes = await fetcher(artifactUrl);
+    if (!binRes.ok) {
+      return { status: 'rejected', reason: `artifact_http_${binRes.status}` };
+    }
+    const artifactBytes = Buffer.from(await binRes.arrayBuffer());
+
+    try {
+      const state = this.applyRelease(bundle, artifactBytes);
+      return { status: 'applied', version: state.currentVersion };
+    } catch (err: any) {
+      return { status: 'rejected', reason: err?.message || 'apply_failed' };
+    }
   }
 
   /**
