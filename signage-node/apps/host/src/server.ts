@@ -60,6 +60,7 @@ export interface HostServerOptions {
   allowInsecureProvisioning?: boolean;
   caFingerprint?: string;
   allowInsecureNetProxy?: boolean;
+  maxApiRequestsPerMinute?: number;
   displayPowerAdapter?: {
     setPower: (state: 'on' | 'standby') => Promise<void>;
     getActualState: () => Promise<'on' | 'standby' | 'absent' | 'unknown'>;
@@ -148,6 +149,8 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
   const startedAt = Date.now();
   const displayPower = options.displayPowerAdapter ?? new LinuxCecDisplayPowerAdapter();
   let desiredDisplayPower: 'on' | 'standby' | 'unknown' = 'on';
+  const maxApiPerMin = options.maxApiRequestsPerMinute ?? 600;
+  const apiRequestTimestamps: number[] = [];
 
   const currentDir = dirname(fileURLToPath(import.meta.url));
   const webDistDir = resolve(options.webDistDir || resolve(currentDir, '../../web/dist'));
@@ -227,6 +230,20 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
         sendJson(res, guard.statusCode || 403, { error: guard.error, code: guard.code });
         return;
       }
+
+      // ND-10(e): Batas laju permintaan pada API host sensitif (/__*)
+      const nowRl = Date.now();
+      const cutoffRl = nowRl - 60_000;
+      while (apiRequestTimestamps.length > 0 && apiRequestTimestamps[0] <= cutoffRl) {
+        apiRequestTimestamps.shift();
+      }
+      if (apiRequestTimestamps.length >= maxApiPerMin) {
+        const retryAfter = Math.max(1, Math.ceil((apiRequestTimestamps[0] + 60_000 - nowRl) / 1000));
+        res.setHeader('Retry-After', String(retryAfter));
+        sendJson(res, 429, { error: 'Terlalu banyak permintaan ke API host lokal', code: 'rate_limited' });
+        return;
+      }
+      apiRequestTimestamps.push(nowRl);
 
       try {
         // N1-6: Denyut hidup renderer (`POST /__alive` tiap 10 dtk)

@@ -37,7 +37,11 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
 **Gerbang K0 node:** SEC-T30..T32 hijau.
 
 ### K1 — Pengerasan penuh (menyatu dengan Fase 1)
-- [ ] **SN1-1 Perlindungan Host API** (ND-10): `Host`/`Origin`/`Sec-Fetch-Site`/token per-boot; uji iframe asing dan DNS rebinding (SEC-T36/T37). *(Bagian N1-1.)*
+- [x] **SN1-1 Perlindungan Host API** (ND-10): `Host`/`Origin`/`Sec-Fetch-Site`/token per-boot; uji iframe asing dan DNS rebinding (SEC-T36/T37). *(Bagian N1-1.)*
+  - **Rencana singkat SN1-1 (2026-12-09):**
+    1. Tulis uji `SEC-T36` (iframe lintas-origin / `Origin: null` / `Sec-Fetch-Site: cross-site` memanggil `/__sign` dan `/__state/identity` ditolak `403` tanpa header CORS), `SEC-T37` (DNS rebinding via soket HTTP mentah `Host: rebind.evil:<port>` ditolak `403 invalid_host`), dan pembatas laju ND-10(e) (`maxHostApiRequestsPerMinute` → `429`) di `signage-node/test/security.test.ts` (TDD Red).
+    2. Tambahkan pembatas laju ringan per-jendela (`maxApiRequestsPerMinute`) di `apps/host/src/server.ts` untuk rute `/__*` sensitif (ND-10(e)) sambil mempertahankan penjagaan `Host`/`Origin`/`Sec-Fetch-Site`/`X-Signage-Host` (`verifyLoopbackRequest`).
+    3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `SN1-1` `[x]`, dan commit `SN1-1`.
 - [ ] **SN1-2 CSP + sandbox + profil strict** (ND-11/12): header CSP dari host; iframe `sandbox="allow-scripts"`; sanitasi; profil `strict` bawaan, `web-enabled` per layar.
 - [ ] **SN1-3 Verifikasi nyata dan aturan SC-07/08** (ND-05): ES256, pin kunci, `serial`, `screen_id`, audiens, kedaluwarsa, `command_id` persisten (JSONL di host); uji SEC-T34. *(Memperluas N1-5.)*
 - [ ] **SN1-4 Kunci dan token di host** (ND-06, NF-04): hapus kunci/token dari `localStorage`; migrasi sekali; SEC-T33. *(Bagian N1-1.)*

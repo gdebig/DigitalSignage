@@ -604,3 +604,124 @@ describe('SEC-T35 (N1-10): Host TLS CA Pinning & Renderer CSP connect-src self',
     }
   });
 });
+
+/**
+ * SEC-T36 & SEC-T37 (SN1-1) — Perlindungan Host API (ND-10: Host/Origin/Sec-Fetch-Site/Token/Rate Limit)
+ */
+describe('SEC-T36 & SEC-T37 (SN1-1): Host API Protection Against Foreign Iframes, DNS Rebinding & Abuse (ND-10)', () => {
+  it('SEC-T36 & SEC-T37: rejects foreign/sandboxed iframe calls, DNS rebinding Host headers, missing/bad X-Signage-Host token, and enforces rate limit', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const http = await import('node:http');
+    const { createHostServer } = await import('../apps/host/src/server.js');
+
+    const stateDir = mkdtempSync(join(tmpdir(), 'signage-sn1-1-'));
+    const hostSrv = createHostServer({
+      stateDir,
+      port: 0,
+      maxApiRequestsPerMinute: 4
+    });
+
+    const rawHttpRequest = (
+      port: number,
+      method: string,
+      path: string,
+      headers: Record<string, string>,
+      body?: string
+    ) =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }>((resolveReq, reject) => {
+        const req = http.request(
+          { host: '127.0.0.1', port, method, path, headers },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+            res.on('end', () =>
+              resolveReq({
+                status: res.statusCode || 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks).toString('utf8')
+              })
+            );
+          }
+        );
+        req.on('error', reject);
+        if (body) req.write(body);
+        req.end();
+      });
+
+    try {
+      const { port } = await hostSrv.start();
+      const baseHost = `127.0.0.1:${port}`;
+      const baseOrigin = `http://${baseHost}`;
+
+      // 1. SEC-T36: Iframe origin asing & sandboxed (Origin: null) memanggil /__sign dan /__state/identity -> 403 tanpa CORS
+      const evilOriginSign = await rawHttpRequest(
+        port,
+        'POST',
+        '/__sign',
+        {
+          Host: baseHost,
+          Origin: 'https://evil-iframe.example',
+          'Sec-Fetch-Site': 'cross-site',
+          'X-Signage-Host': hostSrv.hostToken,
+          'Content-Type': 'application/json'
+        },
+        JSON.stringify({ data: 'hello' })
+      );
+      expect(evilOriginSign.status).toBe(403);
+      expect(evilOriginSign.headers['access-control-allow-origin']).toBeUndefined();
+
+      const sandboxNullOrigin = await rawHttpRequest(port, 'GET', '/__state/identity', {
+        Host: baseHost,
+        Origin: 'null',
+        'Sec-Fetch-Site': 'cross-site',
+        'X-Signage-Host': hostSrv.hostToken
+      });
+      expect(sandboxNullOrigin.status).toBe(403);
+      expect(sandboxNullOrigin.headers['access-control-allow-origin']).toBeUndefined();
+
+      // Tanpa token X-Signage-Host -> 403
+      const missingToken = await rawHttpRequest(port, 'GET', '/__state/identity', {
+        Host: baseHost,
+        Origin: baseOrigin,
+        'Sec-Fetch-Site': 'same-origin'
+      });
+      expect(missingToken.status).toBe(403);
+
+      // 2. SEC-T37: DNS rebinding -> Host bukan persis 127.0.0.1:<port> ditolak 403 invalid_host
+      const rebindRes = await rawHttpRequest(port, 'GET', '/__state/identity', {
+        Host: `rebind.attacker.example:${port}`,
+        'X-Signage-Host': hostSrv.hostToken
+      });
+      expect(rebindRes.status).toBe(403);
+      expect(JSON.parse(rebindRes.body).code).toBe('invalid_host');
+
+      const localhostHostRes = await rawHttpRequest(port, 'GET', '/__health', {
+        Host: `localhost:${port}`
+      });
+      expect(localhostHostRes.status).toBe(403);
+
+      // 3. ND-10(e): Rate limit API host sensitif (batas = 4/menit) -> ke-5 ditolak 429
+      for (let i = 0; i < 4; i++) {
+        const okRes = await rawHttpRequest(port, 'GET', '/__state/identity', {
+          Host: baseHost,
+          Origin: baseOrigin,
+          'Sec-Fetch-Site': 'same-origin',
+          'X-Signage-Host': hostSrv.hostToken
+        });
+        expect(okRes.status).toBe(200);
+      }
+      const rateLimited = await rawHttpRequest(port, 'GET', '/__state/identity', {
+        Host: baseHost,
+        Origin: baseOrigin,
+        'Sec-Fetch-Site': 'same-origin',
+        'X-Signage-Host': hostSrv.hostToken
+      });
+      expect(rateLimited.status).toBe(429);
+      expect(JSON.parse(rateLimited.body).code).toBe('rate_limited');
+    } finally {
+      await hostSrv.stop();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+});

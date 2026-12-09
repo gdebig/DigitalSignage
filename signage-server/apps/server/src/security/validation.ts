@@ -55,6 +55,7 @@ export const playerStatusBodySchema = z
     failed_assets: z.array(z.string().max(128)).max(100).optional(),
     app_version: z.string().max(64).nullable().optional(),
     version: z.string().max(64).nullable().optional(),
+    mode: z.string().max(64).nullable().optional(),
     display: displayPowerStatusSchema.nullable().optional(),
     ts: z.number().optional()
   })
