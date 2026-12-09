@@ -14,7 +14,7 @@ import { JsonRepository } from './db/json-repository.js';
 import { PgRepository } from './db/pg-repository.js';
 import { PgReadinessManager, type PgReadinessOptions } from './db/readiness.js';
 import type { User } from './db/types.js';
-import { AuthService } from './auth/service.js';
+import { AuthService, validatePasswordPolicy } from './auth/service.js';
 import { CaptchaService } from './auth/captcha.js';
 import { KeyService } from './keys/service.js';
 import { PairingService } from './pairing/service.js';
@@ -81,7 +81,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     (config.DATABASE_URL
       ? new PgRepository({ connectionString: config.DATABASE_URL, storageDir: config.STORAGE_DIR })
       : new JsonRepository(config.STORAGE_DIR));
-  const authService = new AuthService(db);
+  const authService = new AuthService(db, config.SECRETS_KEY || config.COOKIE_SECRET);
   const captchaService = new CaptchaService();
   const loginThrottle = new LoginThrottle();
   const registerRateLimiter = new PairingRateLimiter();
@@ -571,11 +571,25 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     }
 
     if (user.totp_enabled && user.totp_secret) {
-      if (!totp_code || !authService.verifyTotp(user.totp_secret, totp_code)) {
+      const mfaCheck = authService.verifyTotpWithReplayGuard(user, String(totp_code || ''));
+      if (!mfaCheck.ok) {
         loginThrottle.recordFailure(normalizedUsername, clientIp);
         reply.status(401).send({ error: 'Kode TOTP tidak valid atau belum diisi', mfa_required: true });
         return;
       }
+      await db.saveUser(user);
+    }
+
+    // SK1-1 / SV-04: Migrasi transparan hash sandi lawas (mis. scrypt) ke Argon2id saat login sukses
+    if (authService.needsRehash(user.password_hash)) {
+      user.password_hash = authService.hashPassword(String(password));
+      await db.saveUser(user);
+    }
+
+    // SK1-1 / SV-05: Rotasi sesi pada setiap login (hapus sesi lama dari cookie bila ada)
+    const previousSessionId = readSessionCookie(req, config);
+    if (previousSessionId) {
+      await db.deleteSession(previousSessionId);
     }
 
     loginThrottle.recordSuccess(normalizedUsername);
@@ -627,11 +641,15 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
         reply.status(400).send({ error: 'Kata sandi saat ini tidak cocok' });
         return;
       }
-      if (String(new_password).length < 6) {
-        reply.status(400).send({ error: 'Kata sandi baru minimal 6 karakter' });
+      const pwCheck = validatePasswordPolicy(String(new_password), user.username);
+      if (!pwCheck.ok) {
+        reply.status(400).send({ error: pwCheck.error || 'Kata sandi baru tidak memenuhi kebijakan keamanan' });
         return;
       }
       user.password_hash = authService.hashPassword(String(new_password));
+      user.must_change_password = false;
+      const currentSessionId = readSessionCookie(req, config) || undefined;
+      await authService.revokeAllUserSessions(user.id, currentSessionId);
     }
 
     // Ubah username jika diisi dan berbeda
@@ -685,6 +703,95 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     }
     clearSessionCookie(reply, config);
     return { ok: true };
+  });
+
+  // SK1-1 / SV-05: Cabut seluruh sesi aktif pengguna di semua perangkat
+  app.post('/api/v1/auth/logout-all', async (req, reply) => {
+    const user = await getSessionUser(req);
+    if (!user) {
+      reply.status(401).send({ error: 'Autentikasi diperlukan' });
+      return;
+    }
+    const revoked = await authService.revokeAllUserSessions(user.id);
+    clearSessionCookie(reply, config);
+    await db.saveAudit({
+      id: randomUUID(),
+      user_id: user.id,
+      action: 'logout_all',
+      target_type: 'user',
+      target_id: user.id,
+      details: { revoked_sessions: revoked },
+      ts: Date.now()
+    });
+    return { ok: true, revoked };
+  });
+
+  // SK1-1 / SV-04: Setup TOTP MFA (rahasia terenkripsi AES-256-GCM saat diam + 10 kode pemulihan sekali pakai)
+  app.post('/api/v1/auth/mfa/setup', async (req, reply) => {
+    const user = await getSessionUser(req);
+    if (!user) {
+      reply.status(401).send({ error: 'Autentikasi diperlukan' });
+      return;
+    }
+    const secret = authService.generateTotpSecret();
+    const encryptedSecret = authService.encryptTotpSecret(secret);
+    const { codes, hashes } = authService.generateRecoveryCodes(10);
+
+    user.totp_secret = encryptedSecret;
+    user.totp_enabled = false;
+    user.totp_last_used_step = null;
+    user.totp_recovery_hashes = hashes;
+    await db.saveUser(user);
+
+    await db.saveAudit({
+      id: randomUUID(),
+      user_id: user.id,
+      action: 'mfa_setup',
+      target_type: 'user',
+      target_id: user.id,
+      details: { username: user.username },
+      ts: Date.now()
+    });
+
+    return {
+      secret,
+      otpauth_uri: authService.buildOtpAuthUri(user.username, secret),
+      recovery_codes: codes
+    };
+  });
+
+  // SK1-1 / SV-04: Verifikasi & aktifkan TOTP MFA (catat step terakhir untuk anti-replay)
+  app.post('/api/v1/auth/mfa/verify', async (req, reply) => {
+    const user = await getSessionUser(req);
+    if (!user) {
+      reply.status(401).send({ error: 'Autentikasi diperlukan' });
+      return;
+    }
+    if (!user.totp_secret) {
+      reply.status(400).send({ error: 'Setup MFA belum dijalankan untuk akun ini' });
+      return;
+    }
+    const { totp_code } = (req.body || {}) as { totp_code?: string };
+    const matchedStep = authService.verifyTotpStep(user.totp_secret, String(totp_code || ''));
+    if (matchedStep === null) {
+      reply.status(400).send({ error: 'Kode TOTP tidak valid' });
+      return;
+    }
+    user.totp_enabled = true;
+    user.totp_last_used_step = matchedStep;
+    await db.saveUser(user);
+
+    await db.saveAudit({
+      id: randomUUID(),
+      user_id: user.id,
+      action: 'mfa_enable',
+      target_type: 'user',
+      target_id: user.id,
+      details: { username: user.username },
+      ts: Date.now()
+    });
+
+    return { ok: true, totp_enabled: true };
   });
 
   app.get('/api/v1/auth/me', async (req, reply) => {
@@ -747,8 +854,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       return;
     }
 
-    if (String(password).length < 6) {
-      reply.status(400).send({ error: 'Kata sandi minimal 6 karakter' });
+    const pwCheck = validatePasswordPolicy(String(password), trimmed);
+    if (!pwCheck.ok) {
+      reply.status(400).send({ error: pwCheck.error || 'Kata sandi tidak memenuhi kebijakan keamanan' });
       return;
     }
 
@@ -810,7 +918,8 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
     const { username, role, name, email, allowed_groups } = req.body as any;
 
-    if (role && role !== targetUser.role) {
+    const roleChanged = Boolean(role && role !== targetUser.role);
+    if (roleChanged) {
       const validRoles = ['admin', 'contributor', 'user'];
       if (!validRoles.includes(role)) {
         reply.status(400).send({ error: 'Role tidak valid' });
@@ -841,6 +950,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     if (Array.isArray(allowed_groups)) targetUser.allowed_groups = allowed_groups.map(String);
 
     await db.saveUser(targetUser);
+    if (roleChanged) {
+      await authService.revokeAllUserSessions(targetUser.id);
+    }
 
     await db.saveAudit({
       id: randomUUID(),
@@ -888,6 +1000,7 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       }
     }
 
+    await authService.revokeAllUserSessions(id);
     await db.deleteUser(id);
 
     await db.saveAudit({
@@ -910,19 +1023,22 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     const { id } = req.params as { id: string };
     const { new_password } = req.body as any;
 
-    if (!new_password || String(new_password).length < 6) {
-      reply.status(400).send({ error: 'Kata sandi baru wajib diisi minimal 6 karakter' });
-      return;
-    }
-
     const targetUser = await db.getUserById(id);
     if (!targetUser) {
       reply.status(404).send({ error: 'User tidak ditemukan' });
       return;
     }
 
+    const pwCheck = validatePasswordPolicy(String(new_password || ''), targetUser.username);
+    if (!pwCheck.ok) {
+      reply.status(400).send({ error: pwCheck.error || 'Kata sandi baru tidak memenuhi kebijakan keamanan' });
+      return;
+    }
+
     targetUser.password_hash = authService.hashPassword(String(new_password));
+    targetUser.must_change_password = true;
     await db.saveUser(targetUser);
+    await authService.revokeAllUserSessions(targetUser.id);
 
     await db.saveAudit({
       id: randomUUID(),

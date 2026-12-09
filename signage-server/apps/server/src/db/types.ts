@@ -21,6 +21,9 @@ export interface User {
   allowed_groups?: string[];
   totp_secret?: string | null;
   totp_enabled: boolean;
+  totp_last_used_step?: number | null;
+  totp_recovery_hashes?: string[];
+  must_change_password?: boolean;
   created_at: number;
 }
 
@@ -29,6 +32,9 @@ export interface Session {
   user_id: string;
   csrf_token: string;
   expires_at: number;
+  created_at?: number;
+  last_activity_at?: number;
+  idle_timeout_ms?: number;
 }
 
 export interface ScreenGroup {

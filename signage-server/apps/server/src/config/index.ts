@@ -67,6 +67,8 @@ const envSchema = z.object({
   DATABASE_URL: z.string().optional(),
   STORAGE_DIR: z.string().default(resolveDefaultStorageDir),
   COOKIE_SECRET: z.string().default('digital-signage-super-secure-cookie-secret-32-chars-min'),
+  // SK1-1/SK1-7: Kunci simetris untuk enkripsi rahasia saat diam (TOTP secret & kunci penandatangan); mendukung SECRETS_KEY_FILE
+  SECRETS_KEY: z.string().optional(),
   ROOT_CA_FINGERPRINT: z.string().default('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'),
   ADMIN_INITIAL_USERNAME: z.string().default('admin'),
   ADMIN_INITIAL_PASSWORD: z.string().default('Admin123456!'),

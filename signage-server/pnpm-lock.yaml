@@ -57,6 +57,9 @@ importers:
       '@fastify/websocket':
         specifier: ^10.0.1
         version: 10.0.1
+      '@noble/hashes':
+        specifier: ^2.4.0
+        version: 2.4.0
       '@signage/engine':
         specifier: workspace:*
         version: link:../../packages/engine

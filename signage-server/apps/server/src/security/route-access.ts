@@ -41,6 +41,9 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
   'GET /api/v1/auth/me': 'session:user',
   'PUT /api/v1/auth/profile': 'session:user',
   'POST /api/v1/auth/logout': 'session:user',
+  'POST /api/v1/auth/logout-all': 'session:user',
+  'POST /api/v1/auth/mfa/setup': 'session:user',
+  'POST /api/v1/auth/mfa/verify': 'session:user',
 
   // Ops Metrics (SV-02: Admin only)
   'GET /metrics': 'session:admin',
@@ -287,6 +290,32 @@ export function registerRouteAccessControl(
         code: 'unauthenticated'
       });
       return reply;
+    }
+
+    // SK1-1 / SV-05: Periksa batas kedaluwarsa mutlak & batas diam (idle timeout 15m Admin / 30m non-Admin)
+    const now = Date.now();
+    const idleTimeoutMs =
+      typeof session.idle_timeout_ms === 'number'
+        ? session.idle_timeout_ms
+        : user.role === 'admin'
+          ? 15 * 60 * 1000
+          : 30 * 60 * 1000;
+    if (
+      session.expires_at < now ||
+      (typeof session.last_activity_at === 'number' && now - session.last_activity_at > idleTimeoutMs)
+    ) {
+      await db.deleteSession(session.id);
+      clearSessionCookie(reply, config);
+      reply.status(401).send({
+        error: 'Sesi telah kedaluwarsa atau melewati batas diam',
+        code: 'session_expired'
+      });
+      return reply;
+    }
+    const prevActivity = session.last_activity_at ?? 0;
+    session.last_activity_at = now;
+    if (now - prevActivity > 10_000) {
+      await db.createSession(session);
     }
 
     (req as any).authUser = user;
