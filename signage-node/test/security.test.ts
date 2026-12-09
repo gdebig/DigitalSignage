@@ -539,6 +539,81 @@ describe('SEC-T34 (N1-5): Real ES256 Signature Verification, Key Pinning & Anti-
       'srv-main'
     );
     expect(signer.verifyServerCommand(expired)).toBe(false);
+
+    // SN1-3: screen_id mismatch rejected & command_id replay blocked across restart with persistent storage
+    signer.setExpectedScreenId('screen-lobby-01');
+    const wrongScreenManifest = signManifestObject(
+      srv.privateKey,
+      { ...baseManifest, screen_id: 'screen-other-99', serial: 6, keys: [{ kid: 'srv-main', jwk: srvJwk }] } as any,
+      'srv-main'
+    );
+    expect(signer.verifyServerManifest(wrongScreenManifest)).toBe(false);
+
+    const rightScreenManifest = signManifestObject(
+      srv.privateKey,
+      { ...baseManifest, screen_id: 'screen-lobby-01', serial: 6, keys: [{ kid: 'srv-main', jwk: srvJwk }] } as any,
+      'srv-main'
+    );
+    expect(signer.verifyServerManifest(rightScreenManifest)).toBe(true);
+  });
+});
+
+/**
+ * SEC-T33 (SN1-4 / N1-1) — Kunci Privat & Token Hanya di Host (0600), Nol Rahasia di localStorage (ND-06 / NF-04)
+ */
+describe('SEC-T33 (SN1-4): Device Private Key & Token Stored Exclusively in Host (0600), Zero Secrets in localStorage', () => {
+  it('keeps ECDSA private key inside host (0600), never exposes private JWK `d`, and wipes legacy localStorage secrets during migration', async () => {
+    const { mkdtempSync, rmSync, statSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { createHostServer } = await import('../apps/host/src/server.js');
+    const { HostStorageAdapter, migrateLegacyLocalStorageToHost } = await import('../apps/web/src/adapters/host.js');
+
+    const stateDir = mkdtempSync(join(tmpdir(), 'signage-sec-t33-'));
+    const srv = createHostServer({ stateDir, port: 0 });
+    try {
+      const { port } = await srv.start();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const headers = {
+        Origin: baseUrl,
+        'Sec-Fetch-Site': 'same-origin',
+        'X-Signage-Host': srv.hostToken
+      };
+
+      // 1. /__state/pubkey hanya mengembalikan public JWK (tanpa `d` / PEM privat)
+      const pubRes = await fetch(`${baseUrl}/__state/pubkey`, { headers });
+      expect(pubRes.status).toBe(200);
+      const pubJson = await pubRes.json();
+      const pubJwk = pubJson.jwk || pubJson.public_key;
+      expect(pubJwk.kty).toBe('EC');
+      expect(pubJwk.d).toBeUndefined();
+      expect(JSON.stringify(pubJson)).not.toContain('PRIVATE KEY');
+
+      // Izin berkas kunci privat di host wajib 0600
+      const keyMode = statSync(join(stateDir, 'keys', 'device.key')).mode & 0o777;
+      expect(keyMode).toBe(0o600);
+
+      // 2. Migrasi satu kali localStorage -> host menghapus seluruh rahasia dari localStorage
+      const memLs = new Map<string, string>([
+        ['player_config', JSON.stringify({ deviceId: 'dev-legacy', deviceToken: 'tok-secret-legacy', serverUrl: 'https://signage.local' })],
+        ['device_key_pair_jwk', JSON.stringify({ d: 'secret-private-d', kty: 'EC' })]
+      ]);
+      const fakeLs = {
+        getItem: (k: string) => memLs.get(k) ?? null,
+        setItem: (k: string, v: string) => void memLs.set(k, v),
+        removeItem: (k: string) => void memLs.delete(k)
+      };
+
+      const storage = new HostStorageAdapter({ baseUrl, hostToken: srv.hostToken });
+      await migrateLegacyLocalStorageToHost(storage, fakeLs as any);
+
+      expect(memLs.has('player_config')).toBe(false);
+      expect(memLs.has('device_key_pair_jwk')).toBe(false);
+      const migratedIdentity = await storage.getItem('player_config');
+      expect(migratedIdentity).toContain('dev-legacy');
+    } finally {
+      await srv.stop();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });
 

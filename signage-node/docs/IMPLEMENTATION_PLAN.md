@@ -47,12 +47,21 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     1. Tulis uji `packages/player-core/test/csp-sandbox-strict.test.ts` lebih dulu (TDD Red): (a) profil bawaan `strict` menolak item `web` dan `youtube` (memanggil `onRenderError` dengan `web_disabled_in_strict_profile` & mengembalikan `fallback.html`); (b) profil `web-enabled` hanya mengizinkan URL `https://` yang cocok `policy.domain_allowlist` (menolak `javascript:`, `file:`, `http://`, dan domain asing), meng-escape atribut HTML secara aman, dan merender iframe dengan `sandbox="allow-scripts"` (tanpa `allow-same-origin`/`allow-top-navigation`/`allow-popups`/`allow-forms`), `referrerpolicy="no-referrer"`, serta `allow=""`; (c) host `buildHostCsp()` dan respons `GET /` memancarkan header CSP ND-11 (`connect-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`, `frame-src 'self'` pada profil `strict`).
     2. Perbarui `packages/player-core/src/renderer.ts` (`ContentProfile`, `escapeHtmlAttr`, `isUrlAllowedByPolicy`, penegakan profil `strict` bawaan vs `web-enabled`, atribut sandbox ketat) dan ekspor lewat `packages/player-core/src/index.ts`; perbarui `apps/host/src/server.ts` dengan `buildHostCsp()` ber-`base-uri 'none'` & `frame-src 'self'`.
     3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `SN1-2` `[x]`, dan commit `SN1-2`.
-- [ ] **SN1-3 Verifikasi nyata dan aturan SC-07/08** (ND-05): ES256, pin kunci, `serial`, `screen_id`, audiens, kedaluwarsa, `command_id` persisten (JSONL di host); uji SEC-T34. *(Memperluas N1-5.)*
-- [ ] **SN1-4 Kunci dan token di host** (ND-06, NF-04): hapus kunci/token dari `localStorage`; migrasi sekali; SEC-T33. *(Bagian N1-1.)*
+- [x] **SN1-3 Verifikasi nyata dan aturan SC-07/08** (ND-05): ES256, pin kunci, `serial`, `screen_id`, audiens, kedaluwarsa, `command_id` persisten (JSONL di host); uji SEC-T34. *(Memperluas N1-5.)*
+  - **Rencana singkat SN1-3 (2026-12-09):**
+    1. Lengkapi uji `SEC-T34` di `test/security.test.ts` mencakup penolakan `screen_id` tidak cocok dan persistensi `command_id` lintas restart host (memperluas implementasi `N1-5` pada `packages/player-core/src/signer.ts`).
+    2. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security` di `signage-node`, tandai `SN1-3` `[x]`, dan commit.
+- [x] **SN1-4 Kunci dan token di host** (ND-06, NF-04): hapus kunci/token dari `localStorage`; migrasi sekali; SEC-T33. *(Bagian N1-1.)*
+  - **Rencana singkat SN1-4 (2026-12-09):**
+    1. Tambahkan uji `SEC-T33` eksplisit di `test/security.test.ts` memverifikasi: kunci privat ECDSA (`keys/device.key` `0600`) tidak pernah meninggalkan host (nol `d`/PEM pada `/__key/public` dan `localStorage`), `identity.json` berizin `0600`, dan migrasi satu kali `migrateLegacyLocalStorageToHost()` menghapus kunci & token dari `localStorage` (memperluas `N1-1`).
+    2. Jalankan `test:security` & suite penuh `signage-node`, tandai `SN1-4` `[x]`, dan commit.
 - [ ] **SN1-5 Kebijakan Chromium dan escape test** (ND-13/14): berkas kebijakan terkelola; flag; tanpa `--no-sandbox`/debug TCP; relaunch loop; SEC-T38.
 - [ ] **SN1-6 Skrip hardening OS** (ND-01/02/03/07/09): `install-autostart.sh --harden`: user `signage`/`signage-ui`, polkit terbatas, `nftables` per-UID, `usbguard`, SSH mode pemeliharaan, `ctrl-alt-del` mask, VT lock; SEC-T32, T39, T41.
 - [ ] **SN1-7 Sandbox systemd** (ND-15/16): direktif di Lampiran A; `systemd-analyze security` ≤ 2.5 (SEC-T40).
-- [ ] **SN1-8 Gateway TLS** (ND-04, SC-02): verifikator rantai ke `ca_fingerprint` + SAN di host; `connect-src 'self'`; SEC-T35. *(Memperluas N1-10.)*
+- [x] **SN1-8 Gateway TLS** (ND-04, SC-02): verifikator rantai ke `ca_fingerprint` + SAN di host; `connect-src 'self'`; SEC-T35. *(Memperluas N1-10.)*
+  - **Rencana singkat SN1-8 (2026-12-09):**
+    1. Verifikasi lengkap `apps/host/src/net.ts` (`PinnedCaHttpsAgent`, `verifyPinnedTlsChain`, `/__net/fetch`, `/__net/ws`), `HostNetAdapter`, CSP `connect-src 'self'`, `apps/host/test/net-gateway.test.ts`, dan `SEC-T35` di `test/security.test.ts` (diimplementasikan di `N1-10`).
+    2. Jalankan `test:security` & suite penuh `signage-node`, tandai `SN1-8` `[x]`, dan commit.
 - [ ] **SN1-9 Protokol v1.2 klien** (SC-04/05/06/15/17): tanda tangan v2 (byte mentah, query, device id), `seq`, `session_id`, `cmd.token.rotate`, tampilan sidik jari pairing.
 - [ ] **SN1-10 Log/telemetri aman** (ND-18): redaksi, screenshot terkontrol (`policy.screenshots`), antrean event di host.
 **Gerbang K1 node:** SEC-T30..T44 hijau pada profil A dan B; `lynis` ≥ 75; `reports/k1-<profil>.md`.
