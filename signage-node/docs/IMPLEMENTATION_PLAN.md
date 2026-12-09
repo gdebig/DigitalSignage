@@ -97,7 +97,11 @@ Konvensi: *Berkas* = yang diubah/ditambah; *Selesai bila* = kriteria yang dapat 
     1. Tulis uji `apps/host/test/tpm2-sealing.test.ts` lebih dulu (TDD Red): (a) saat `/dev/tpmrm0` tidak tersedia (Profil A / tanpa TPM), `Tpm2KeySealer` melaporkan `mode: 'software', available: false` secara aman tanpa error; (b) saat TPM 2.0 tersedia (Profil B, via mock `tpm2-tools` runner), `sealKey()` memanggil `tpm2_createprimary` + `tpm2_create` + `tpm2_load`, menyimpan blob tersegel `0600` (`tpm-sealed.json`, `.pub`, `.priv`), menghapus plaintext `device.key` dari disk, dan `unsealKey()` memulihkan PEM ECDSA P-256 identik lewat `tpm2_unseal`; (c) menolak unseal bila metadata/hash integritas segel diubah (tampered).
     2. Buat `apps/host/src/tpm.ts` (`isTpm2Available`, `Tpm2KeySealer` dengan adapter CLI `tpm2-tools` tanpa shell injection + fallback software aman).
     3. Jalankan `build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-node`, tandai `SN2-2` `[x]`, dan commit `SN2-2`.
-- [ ] **SN2-3 Uji penetrasi fisik** (kiosk escape, USB, kabel) dan laporan.
+- [x] **SN2-3 Uji penetrasi fisik** (kiosk escape, USB, kabel) dan laporan.
+  - **Rencana singkat SN2-3 (2026-12-09):**
+    1. Tulis uji `test/pentest-physical.test.ts` lebih dulu (TDD Red): memverifikasi konsistensi seluruh kontrol pertahanan fisik lintas berkas deploy & runtime (kiosk escape ND-13/14, kebijakan `usbguard-rules.conf` tolak mass storage & USB Ethernet, isolasi kabel/jaringan `nftables-signage.conf` + `signage-maintenance` auto-off 60 mnt, dan kelengkapan laporan `reports/pentest-physical.md`).
+    2. Susun laporan lengkap `signage-node/reports/pentest-physical.md` yang memetakan vektor penyerang fisik `B1..B6` (`docs/SECURITY.md` §1 & §6), hasil verifikasi otomatis kontrol fisik/kiosk/USB/pencurian (`SEC-T30..T44`), serta prosedur uji lapangan fisik pada perangkat pilot Profil A & Profil B (enklosur terkunci, cabut-pasang kabel HDMI/LAN/daya, colok flashdisk & USB Ethernet, BIOS/Secure Boot, dan `signage-maintenance off`).
+    3. Tambahkan `test/pentest-physical.test.ts` ke `pnpm test:security`, jalankan verifikasi penuh (`build`, `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault`) di `signage-node` dan cek paritas protokol `diff -rq`, tandai `SN2-3` `[x]`, dan commit `SN2-3`.
 
 ## Fase 0 — Hotfix: node hidup sendiri dan tidak menghapus identitas
 

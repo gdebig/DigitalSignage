@@ -24,7 +24,7 @@
     "typecheck": "pnpm --filter @signage/protocol --filter @signage/engine --filter @signage/player-core --filter @signage/web --filter @signage/host --filter @signage/server-sim exec tsc --noEmit",
     "test": "vitest run",
     "test:contract": "vitest run packages/protocol/test/contract.test.ts",
-    "test:security": "vitest run test/security.test.ts packages/player-core/test/csp-sandbox-strict.test.ts test/chromium-kiosk-escape.test.ts test/os-hardening.test.ts test/systemd-sandbox.test.ts packages/player-core/test/protocol-v12-client.test.ts test/safe-telemetry-gate-k1.test.ts apps/host/test/verified-updater-k2.test.ts",
+    "test:security": "vitest run test/security.test.ts packages/player-core/test/csp-sandbox-strict.test.ts test/chromium-kiosk-escape.test.ts test/os-hardening.test.ts test/systemd-sandbox.test.ts packages/player-core/test/protocol-v12-client.test.ts test/safe-telemetry-gate-k1.test.ts apps/host/test/verified-updater-k2.test.ts test/pentest-physical.test.ts",
     "test:fault": "vitest run tools/fault/fault.test.ts"
   },
   "devDependencies": {
