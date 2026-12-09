@@ -14,14 +14,27 @@ Restart=on-failure
 RestartSec=5
 UMask=0077
 
-# Hardening systemd (SV-15 / S1-6)
+# Hardening sandbox systemd penuh (SV-15 / SV-24 / SK1-8)
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+# Catatan: Node.js V8 JIT membutuhkan memori W+X sehingga MemoryDenyWriteExecute tetap false
+MemoryDenyWriteExecute=false
 ReadWritePaths=/var/lib/signage-server
 
 [Install]

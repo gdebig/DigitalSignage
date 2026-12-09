@@ -4,6 +4,15 @@ services:
   proxy:
     image: caddy:2-alpine
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
     ports:
       - "80:80"
       - "443:443"
@@ -25,6 +34,14 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
     environment:
       PORT: 3000
       HOST: 0.0.0.0
@@ -34,6 +51,7 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-172.16.0.0/12}
       CMS_ORIGIN: ${CMS_ORIGIN:-}
       COOKIE_SECRET: ${COOKIE_SECRET:?COOKIE_SECRET wajib diatur di .env}
+      SECRETS_KEY: ${SECRETS_KEY:-}
       ROOT_CA_FINGERPRINT: ${ROOT_CA_FINGERPRINT:?ROOT_CA_FINGERPRINT wajib diatur di .env}
       ADMIN_INITIAL_USERNAME: ${ADMIN_INITIAL_USERNAME:-admin}
       ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:?ADMIN_INITIAL_PASSWORD wajib diatur di .env}
@@ -56,6 +74,14 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
     command: ["node", "dist/worker.js"]
     environment:
       NODE_ENV: production
@@ -74,6 +100,16 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-signage}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diatur di .env}
@@ -81,6 +117,7 @@ services:
     volumes:
       - db_data:/var/lib/postgresql/data
       - ../apps/server/src/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./pg-audit-role.sql:/docker-entrypoint-initdb.d/02_audit_role.sql:ro
     networks:
       - core
     healthcheck:

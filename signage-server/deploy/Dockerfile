@@ -16,6 +16,9 @@ RUN pnpm --filter @signage/cms build
 
 FROM node:22-alpine AS runner
 
+# SV-23 / SK1-8: Jalankan kontainer sebagai pengguna non-root tetap (UID/GID 10001)
+RUN addgroup -g 10001 -S signage && adduser -u 10001 -S -G signage signage
+
 WORKDIR /app
 ENV NODE_ENV=production
 
@@ -32,8 +35,9 @@ COPY --from=builder /app/apps/cms/dist ./apps/cms/dist
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/apps/server/node_modules ./apps/server/node_modules
 
-RUN mkdir -p /app/data/media
+RUN mkdir -p /app/data/media && chown -R 10001:10001 /app/data && chmod 0700 /app/data
 
+USER 10001:10001
 WORKDIR /app/apps/server
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
