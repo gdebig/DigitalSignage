@@ -123,7 +123,11 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
   // S2-5: Fleet Reporting & Alerting Rules
   'GET /api/v1/alerts': 'session:user',
   'GET /api/v1/alerts/rules': 'session:admin',
-  'PUT /api/v1/alerts/rules': 'session:admin'
+  'PUT /api/v1/alerts/rules': 'session:admin',
+
+  // SK1-7: Signing Key Metadata & Overlap/Emergency Rotation (Admin only)
+  'GET /api/v1/keys': 'session:admin',
+  'POST /api/v1/keys/rotate': 'session:admin'
 };
 
 /**

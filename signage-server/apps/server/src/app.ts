@@ -94,7 +94,10 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   const loginThrottle = new LoginThrottle();
   const registerRateLimiter = new PairingRateLimiter();
   const pairRateLimiter = new PairingRateLimiter();
-  const keyService = new KeyService(isTestEnv ? undefined : config.STORAGE_DIR);
+  const keyService = new KeyService(
+    isTestEnv ? undefined : config.STORAGE_DIR,
+    config.SECRETS_KEY || config.COOKIE_SECRET
+  );
   const pairingService = new PairingService(db, keyService);
   const manifestService = new ManifestService(db, keyService, {
     fallbackAllMedia: config.MANIFEST_FALLBACK_ALL_MEDIA
@@ -2037,6 +2040,89 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
         return reply.status(400).send({ error: err.message });
       }
       return reply.status(400).send({ error: err?.message || 'Aturan peringatan tidak valid' });
+    }
+  });
+
+  // SK1-7 / SC-19 / SC-20: Pengelolaan & rotasi kunci penandatangan server (Admin only)
+  app.get('/api/v1/keys', async () => {
+    return {
+      active_kid: keyService.getKeyInfo().kid,
+      keys: keyService.listKeyMetadata()
+    };
+  });
+
+  app.post('/api/v1/keys/rotate', async (req, reply) => {
+    const user = getAuthUser(req);
+    const body = (req.body || {}) as { action?: string; overlap_days?: number };
+    const action = String(body.action || 'stage').trim();
+    try {
+      if (action === 'stage') {
+        const res = keyService.stageKeyRotation(body.overlap_days ?? 30);
+        await refreshScreenManifests();
+        if (user) {
+          await db.saveAudit({
+            id: randomUUID(),
+            user_id: user.id,
+            action: 'signing_key.stage',
+            target_type: 'signing_key',
+            target_id: res.stagedKid,
+            details: { active_kid: res.activeKid, overlap_until: res.overlapUntil },
+            ts: Date.now()
+          });
+        }
+        return {
+          ok: true,
+          action: 'stage',
+          active_kid: res.activeKid,
+          staged_kid: res.stagedKid,
+          overlap_until: res.overlapUntil
+        };
+      }
+      if (action === 'promote') {
+        const res = keyService.promoteStagedKey();
+        await refreshScreenManifests();
+        if (user) {
+          await db.saveAudit({
+            id: randomUUID(),
+            user_id: user.id,
+            action: 'signing_key.promote',
+            target_type: 'signing_key',
+            target_id: res.activeKid,
+            details: { previous_kid: res.previousKid },
+            ts: Date.now()
+          });
+        }
+        return {
+          ok: true,
+          action: 'promote',
+          previous_kid: res.previousKid,
+          active_kid: res.activeKid
+        };
+      }
+      if (action === 'compromise') {
+        const res = keyService.compromiseRotate();
+        await refreshScreenManifests();
+        if (user) {
+          await db.saveAudit({
+            id: randomUUID(),
+            user_id: user.id,
+            action: 'signing_key.compromise_rotate',
+            target_type: 'signing_key',
+            target_id: res.activeKid,
+            details: { revoked_kids: res.revokedKids },
+            ts: Date.now()
+          });
+        }
+        return {
+          ok: true,
+          action: 'compromise',
+          revoked_kids: res.revokedKids,
+          active_kid: res.activeKid
+        };
+      }
+      return reply.status(400).send({ error: 'action wajib salah satu dari: stage, promote, compromise' });
+    } catch (err: any) {
+      return reply.status(400).send({ error: err?.message || 'Gagal merotasi kunci penandatangan' });
     }
   });
 

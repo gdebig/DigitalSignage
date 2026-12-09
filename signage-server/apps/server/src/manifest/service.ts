@@ -63,7 +63,7 @@ export class ManifestService {
       assets,
       pin_verifier: pinVerifier,
       policy,
-      keys: [this.keyService.getKeyInfo()]
+      keys: this.keyService.getPublishedKeys()
     };
 
     const contentHash = hashSha256Hex(JSON.stringify(contentPayload));

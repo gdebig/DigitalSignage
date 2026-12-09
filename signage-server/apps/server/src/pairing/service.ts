@@ -112,7 +112,7 @@ export class PairingService {
         return {
           status: 'paired',
           device_token: issuedToken,
-          server_signing_keys: [this.keyService.getKeyInfo()]
+          server_signing_keys: this.keyService.getPublishedKeys()
         };
       }
       return { status: 'expired' };
@@ -320,7 +320,7 @@ export class PairingService {
         screen_id: screenId,
         group_id: params.groupId,
         device_token: deviceToken,
-        server_signing_keys: [this.keyService.getKeyInfo()]
+        server_signing_keys: this.keyService.getPublishedKeys()
       };
     });
   }
