@@ -5,6 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SIGNAGE_USER="signage"
+SIGNAGE_UI_USER="signage-ui"
 OPT_DIR="/opt/signage"
 BIN_DIR="${OPT_DIR}/bin"
 STATE_DIR="/var/lib/signage"
@@ -13,6 +14,7 @@ ENV_FILE="${ETC_DIR}/node.env"
 SERVICE_DEST="/etc/systemd/system/signage-node.service"
 
 DRY_RUN=0
+ENABLE_HARDEN=0
 SERVER_URL=""
 CA_FINGERPRINT=""
 DATA_PARTITION=""
@@ -26,6 +28,7 @@ Opsi:
   --server-url <https://...>     URL server CMS (wajib skema https://)
   --ca-fingerprint <64-hex>      Sidik jari SHA-256 Root CA server (64 karakter hex)
   --data-partition <device>      Pasang partisi data persisten SIGNAGE_DATA ke /var/lib/signage
+  --harden                       Terapkan pengerasan OS penuh (ND-01/02/03/07/09/13: signage-ui, polkit, nftables, usbguard, Chromium policy, VT lock, ctrl-alt-del mask)
   --overlay                      Aktifkan root read-only (overlayfs) sebagai langkah TERAKHIR (profil A)
   --dry-run                      Simulasikan seluruh langkah tanpa mengubah sistem
   -h, --help                     Tampilkan bantuan ini
@@ -87,6 +90,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --data-partition=*)
       DATA_PARTITION="${1#--data-partition=}"
+      shift
+      ;;
+    --harden)
+      ENABLE_HARDEN=1
       shift
       ;;
     --overlay)
@@ -244,6 +251,69 @@ verify_writable_paths() {
   log "Verifikasi jalur penulisan OK: seluruh state & profil Chromium terkungkung di ${STATE_DIR}."
 }
 verify_writable_paths
+
+# SN1-6 / ND-01/02/03/07/09/13: Pengerasan OS penuh (dijalankan SEBELUM --overlay)
+if [[ "$ENABLE_HARDEN" -eq 1 ]]; then
+  log "9b. [SN1-6] Menerapkan pengerasan OS penuh (user non-login, polkit, Chromium policy, nftables per-UID, usbguard, VT lock, ctrl-alt-del mask, unattended-upgrades)..."
+
+  # ND-01: User terpisah signage & signage-ui tanpa shell interaktif (/usr/sbin/nologin) & tanpa sudo
+  run_cmd usermod --shell /usr/sbin/nologin "$SIGNAGE_USER" || true
+  if ! id -u "$SIGNAGE_UI_USER" >/dev/null 2>&1; then
+    run_cmd useradd --create-home --shell /usr/sbin/nologin --groups video,audio,render "$SIGNAGE_UI_USER"
+  fi
+  run_cmd chown -R root:root "$OPT_DIR"
+  run_cmd chmod 0755 "$OPT_DIR"
+
+  # ND-01: Polkit terbatas (hanya restart signage-node.service & reboot)
+  run_cmd install -d -m 0755 /etc/polkit-1/rules.d
+  run_cmd install -m 0644 -o root -g root "${SCRIPT_DIR}/polkit-signage.rules" /etc/polkit-1/rules.d/50-signage.rules
+
+  # ND-13: Kebijakan Chromium terkelola dimiliki root
+  run_cmd install -d -m 0755 /etc/chromium/policies/managed
+  run_cmd install -m 0644 -o root -g root "${SCRIPT_DIR}/chromium-policy.json" /etc/chromium/policies/managed/signage.json
+
+  # ND-02 / ND-03 / SEC-T41: Firewall nftables per-UID
+  SERVER_HOST_ONLY="$(printf '%s' "${SERVER_URL:-https://127.0.0.1}" | sed -E 's|^https://([^/:]+).*|\1|')"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] Pasang %s/nftables-signage.conf -> /etc/nftables.conf (SERVER_IP=%s) & aktifkan nftables\n' "$SCRIPT_DIR" "$SERVER_HOST_ONLY"
+  else
+    sed "s/__SIGNAGE_SERVER_IP__/${SERVER_HOST_ONLY}/g" "${SCRIPT_DIR}/nftables-signage.conf" > /etc/nftables.conf
+    chmod 0600 /etc/nftables.conf
+    systemctl enable --now nftables || true
+  fi
+
+  # ND-07 / SEC-T39: USBGuard (hanya HID keyboard; tolak USB storage & USB Ethernet)
+  run_cmd install -d -m 0750 /etc/usbguard
+  run_cmd install -m 0600 -o root -g root "${SCRIPT_DIR}/usbguard-rules.conf" /etc/usbguard/rules.conf
+  run_cmd systemctl enable --now usbguard || true
+
+  # ND-02: Matikan SSH secara bawaan (hanya aktif via signage-maintenance on)
+  run_cmd systemctl disable --now ssh || true
+
+  # ND-07: Nonaktifkan Ctrl+Alt+Del & pindah VT (DontVTSwitch + mask getty@tty2..6)
+  run_cmd systemctl mask ctrl-alt-del.target
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] Tulis /etc/X11/xorg.conf.d/10-signage-novt.conf (Option "DontVTSwitch" "true") & mask getty@tty{2..6}\n'
+  else
+    install -d -m 0755 /etc/X11/xorg.conf.d
+    cat > /etc/X11/xorg.conf.d/10-signage-novt.conf <<'XORGEOF'
+Section "ServerFlags"
+    Option "DontVTSwitch" "true"
+    Option "DontZap" "true"
+EndSection
+XORGEOF
+    for tty in tty2 tty3 tty4 tty5 tty6; do
+      systemctl mask "getty@${tty}.service" >/dev/null 2>&1 || true
+    done
+  fi
+
+  # ND-09: Pembaruan keamanan otomatis (unattended-upgrades) untuk profil B
+  if [[ "$ENABLE_OVERLAY" -eq 0 ]]; then
+    run_cmd apt-get install -y unattended-upgrades nftables usbguard polkitd
+  else
+    run_cmd apt-get install -y nftables usbguard polkitd unattended-upgrades
+  fi
+fi
 
 # Langkah TERAKHIR & TERPISAH (SDD §10.12): aktifkan root read-only overlayfs hanya bila diminta eksplisit
 if [[ "$ENABLE_OVERLAY" -eq 1 ]]; then

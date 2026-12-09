@@ -1,0 +1,21 @@
+// SN1-6 / ND-01: Aturan Polkit minimal untuk pengguna signage-ui (tanpa sudo)
+// Hanya mengizinkan restart unit signage-node.service dan reboot terkendali dari skrip kiosk.
+polkit.addRule(function(action, subject) {
+  if (subject.user !== "signage-ui" && subject.user !== "signage") {
+    return polkit.Result.NOT_HANDLED;
+  }
+
+  if (
+    action.id === "org.freedesktop.systemd1.manage-units" &&
+    action.lookup("unit") === "signage-node.service" &&
+    action.lookup("verb") === "restart"
+  ) {
+    return polkit.Result.YES;
+  }
+
+  if (action.id === "org.freedesktop.login1.reboot") {
+    return polkit.Result.YES;
+  }
+
+  return polkit.Result.NO;
+});
