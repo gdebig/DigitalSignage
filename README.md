@@ -7,6 +7,9 @@ Repositori ini memuat sistem digital signage lengkap yang terdiri dari dua kompo
 Keduanya berkomunikasi melalui kontrak protokol kriptografis yang identik ([`PROTOCOL_CONTRACT.md`](signage-server/docs/PROTOCOL_CONTRACT.md)).
 
 > [!TIP]
+> **Panduan Instalasi & Operasional Produksi (Fresh Installation)**:
+> Baca [Panduan Produksi Digital Signage](docs/PRODUCTION_GUIDE.md) untuk persyaratan hardware, OS, library, langkah *fresh installation* (`signage-server` & `signage-node` Profil A/B), hardening keamanan, serta panduan penggunaan harian CMS dan perangkat layar.
+>
 > **Dokumentasi Arsitektur & Spesifikasi Lengkap (SDD)**:
 > Baca [Specification Design Document (SDD)](docs/SPECIFICATION_DESIGN_DOCUMENT.md) untuk rincian arsitektur menyeluruh, skema data, spesifikasi REST/WebSocket API, state machine node, daftar lengkap dependensi (BOM), dan blueprint *fresh installation* untuk `signage-server` dan `signage-node`.
 
