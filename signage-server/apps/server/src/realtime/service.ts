@@ -627,6 +627,10 @@ export class RealtimeService {
         if (!active || active !== client || active.closed) {
           return;
         }
+        const expiresAt = item.expires_at ?? item.payload?.p?.expires_at;
+        if (typeof expiresAt === 'number' && expiresAt <= Date.now()) {
+          return thenMaybe(this.db.markCommandDelivered(item.id), () => deliverNext(idx + 1));
+        }
         const ok = this.writeSseEnvelope(active, item.payload);
         if (!ok) return;
         return thenMaybe(this.db.markCommandDelivered(item.id), () => deliverNext(idx + 1));
@@ -661,26 +665,43 @@ export class RealtimeService {
   }
 
   sendCommand(screenId: string, cmd: string, params: Record<string, any> = {}): MaybePromise<boolean> {
+    const LIVE_COMMAND_TTL_MS = 2 * 60 * 1000; // 2 menit untuk perintah langsung (SC-08)
+    const OFFLINE_COMMAND_TTL_MS = 24 * 60 * 60 * 1000; // 24 jam untuk antrean offline (SC-08)
+
     return thenMaybe(this.db.getScreenById(screenId), (screen) => {
       if (!screen || !screen.device_id) return false;
 
+      const client = this.clients.get(screen.device_id);
+      const sseClient = this.sseClients.get(screen.device_id);
+      const isOnline =
+        Boolean(client && client.ws.readyState === client.ws.OPEN) ||
+        Boolean(sseClient && !sseClient.closed);
+
+      const issuedAt = Date.now();
+      const commandId = randomUUID();
+      const ttlMs = isOnline ? LIVE_COMMAND_TTL_MS : OFFLINE_COMMAND_TTL_MS;
+      const expiresAt = issuedAt + ttlMs;
+
       const signedCmd = this.keyService.signCommand({
         cmd,
+        command_id: commandId,
+        device_id: screen.device_id,
+        issued_at: issuedAt,
+        expires_at: expiresAt,
         ...params
       });
 
       const envelope: WsEnvelope = {
         v: 1,
         t: cmd,
-        id: `cmd-${Date.now()}`,
-        ts: Date.now(),
+        id: `cmd-${commandId}`,
+        ts: issuedAt,
         p: {
           ...signedCmd,
           key: this.keyService.getKeyInfo()
         }
       };
 
-      const client = this.clients.get(screen.device_id);
       if (client && client.ws.readyState === client.ws.OPEN) {
         try {
           client.ws.send(JSON.stringify(envelope));
@@ -690,7 +711,6 @@ export class RealtimeService {
         }
       }
 
-      const sseClient = this.sseClients.get(screen.device_id);
       if (sseClient && !sseClient.closed) {
         if (this.writeSseEnvelope(sseClient, envelope)) {
           return true;
@@ -703,7 +723,8 @@ export class RealtimeService {
           screen_id: screen.id,
           device_id: screen.device_id,
           payload: envelope,
-          created_at: Date.now()
+          created_at: issuedAt,
+          expires_at: expiresAt
         }),
         () => false
       );
@@ -722,6 +743,10 @@ export class RealtimeService {
         const active = this.clients.get(client.deviceId);
         if (!active || active.ws !== ws || active.ws.readyState !== active.ws.OPEN) {
           return;
+        }
+        const expiresAt = item.expires_at ?? item.payload?.p?.expires_at;
+        if (typeof expiresAt === 'number' && expiresAt <= Date.now()) {
+          return thenMaybe(this.db.markCommandDelivered(item.id), () => deliverNext(idx + 1));
         }
         try {
           active.ws.send(JSON.stringify(item.payload));

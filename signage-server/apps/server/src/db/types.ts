@@ -119,6 +119,7 @@ export interface Screen {
   last_screenshot_path?: string | null;
   last_screenshot_at?: number | null;
   diagnostics?: ScreenDiagnostics | null;
+  manifest_serial?: number;
   created_at: number;
 }
 
@@ -198,6 +199,7 @@ export interface PendingCommand {
   device_id: string;
   payload: any;
   created_at: number;
+  expires_at?: number;
   delivered_at?: number | null;
 }
 

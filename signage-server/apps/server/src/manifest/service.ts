@@ -50,8 +50,9 @@ export class ManifestService {
       hash: 'default-hash'
     };
 
-    const unsignedManifest: Omit<Manifest, 'sig'> = {
+    const contentPayload = {
       version: 'v-content',
+      screen_id: screen.id,
       screen: {
         name: screen.name,
         orientation: screen.orientation,
@@ -65,13 +66,25 @@ export class ManifestService {
       keys: [this.keyService.getKeyInfo()]
     };
 
-    const contentHash = hashSha256Hex(JSON.stringify(unsignedManifest));
-    unsignedManifest.version = contentHash.slice(0, 16);
+    const contentHash = hashSha256Hex(JSON.stringify(contentPayload));
+    const nextSerial = (typeof screen.manifest_serial === 'number' && Number.isFinite(screen.manifest_serial)
+      ? screen.manifest_serial
+      : 0) + 1;
+    screen.manifest_serial = nextSerial;
+
+    const unsignedManifest: Omit<Manifest, 'sig'> = {
+      ...contentPayload,
+      version: contentHash.slice(0, 16),
+      screen_id: screen.id,
+      serial: nextSerial,
+      issued_at: Date.now()
+    };
 
     const signedManifest = this.keyService.signManifest(unsignedManifest);
-    const etag = `W/"${signedManifest.version}"`;
+    const etag = `W/"${signedManifest.version}-${nextSerial}"`;
 
     this.manifestCache.set(screen.id, { manifest: signedManifest, etag });
+    void Promise.resolve(this.db.saveScreen(screen)).catch(() => {});
     return signedManifest;
   }
 

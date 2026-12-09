@@ -233,6 +233,10 @@ export interface ManifestItem {
 
 export interface Manifest {
   version: string;
+  screen_id?: string;
+  serial?: number;
+  issued_at?: number;
+  rollback_to?: number;
   screen: {
     name: string;
     orientation: ScreenOrientation;

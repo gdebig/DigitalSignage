@@ -234,6 +234,10 @@ export const signingKeyInfoSchema = z.object({
 
 export const manifestSchema = z.object({
   version: z.string().min(1),
+  screen_id: z.string().min(1).optional(),
+  serial: z.number().int().positive().optional(),
+  issued_at: z.number().int().positive().optional(),
+  rollback_to: z.number().int().positive().optional(),
   screen: z.object({
     name: z.string(),
     orientation: screenOrientationSchema,
