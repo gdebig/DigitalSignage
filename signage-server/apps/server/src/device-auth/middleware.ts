@@ -2,15 +2,29 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import {
   CLOCK_SKEW_TOLERANCE_SECONDS,
   formatRestStringToSign,
+  formatRestStringToSignV2,
   verifyP1363,
   type AuthErrorBody,
   type AuthErrorCode
 } from '@signage/protocol';
 import type { Repository } from '../db/repository.js';
 import { verifyDeviceToken } from '../security/secrets.js';
+import { MAX_PLAYER_REST_BODY_BYTES, MAX_PLAYER_UPLOAD_BODY_BYTES } from '../security/validation.js';
 import { createPublicKey } from 'node:crypto';
 
-export function createDeviceAuthMiddleware(db: Repository) {
+export const NONCE_TTL_SECONDS = CLOCK_SKEW_TOLERANCE_SECONDS * 2; // 10 menit (SC-05)
+
+export interface DeviceAuthOptions {
+  sigV1DeprecationDate?: string;
+  serverStartedAtSec?: number;
+}
+
+export function createDeviceAuthMiddleware(db: Repository, options: DeviceAuthOptions = {}) {
+  const deprecationMs =
+    options.sigV1DeprecationDate && Number.isFinite(Date.parse(options.sigV1DeprecationDate))
+      ? Date.parse(options.sigV1DeprecationDate)
+      : null;
+
   return async function deviceAuthMiddleware(req: FastifyRequest, reply: FastifyReply) {
     const nowMs = Date.now();
     reply.header('X-Server-Time', nowMs);
@@ -35,14 +49,40 @@ export function createDeviceAuthMiddleware(db: Repository) {
         });
     };
 
+    // SC-09: Batas ukuran badan REST rute node (256 KiB standar, 3 MiB untuk unggahan screenshot)
+    const rawBodyBuf: Buffer | undefined = (req as any).rawBody;
+    const rawPath = (req.url || '').split('?')[0];
+    const maxBodyBytes =
+      rawPath === '/api/v1/player/uploads' ? MAX_PLAYER_UPLOAD_BODY_BYTES : MAX_PLAYER_REST_BODY_BYTES;
+    if (rawBodyBuf && rawBodyBuf.length > maxBodyBytes) {
+      reply.status(413).send({
+        error: 'Payload exceeds allowed limit for player route',
+        code: 'payload_too_large',
+        server_time: nowMs
+      });
+      return;
+    }
+
     const authHeader = req.headers['authorization'];
     const deviceId = req.headers['x-device-id'] as string;
     const tsHeader = req.headers['x-ts'] as string;
     const nonce = req.headers['x-nonce'] as string;
     const sig = req.headers['x-sig'] as string;
+    const sigVerRaw = req.headers['x-sig-ver'];
+    const sigVer = typeof sigVerRaw === 'string' && sigVerRaw.trim() ? sigVerRaw.trim() : '1';
 
     if (!authHeader || !authHeader.startsWith('Device ') || !deviceId || !tsHeader || !nonce || !sig) {
       deny(401, 'bad_request_auth', 'Missing required device authentication headers');
+      return;
+    }
+
+    if (sigVer !== '1' && sigVer !== '2') {
+      deny(401, 'bad_request_auth', 'Unsupported X-Sig-Ver header');
+      return;
+    }
+
+    if (sigVer === '1' && deprecationMs !== null && nowMs >= deprecationMs) {
+      deny(401, 'bad_request_auth', 'Signature v1 is deprecated; X-Sig-Ver: 2 is required');
       return;
     }
 
@@ -104,7 +144,7 @@ export function createDeviceAuthMiddleware(db: Repository) {
       return;
     }
 
-    // 3. Anti-replay nonce check
+    // 3. Anti-replay nonce check (SC-05)
     let nonceExists = false;
     try {
       nonceExists = await db.hasNonce(deviceId, nonce);
@@ -117,12 +157,18 @@ export function createDeviceAuthMiddleware(db: Repository) {
       return;
     }
 
-    // 4. Verify ECDSA signature (IEEE P1363)
+    // 4. Verify ECDSA signature (IEEE P1363) — SC-04 v2 raw bytes + query + device_id, atau kompatibilitas v1
     const method = req.method;
-    // URL without query params or raw url
-    const path = req.url.split('?')[0];
-    const bodyStr = req.body ? JSON.stringify(req.body) : '';
-    const stringToSign = formatRestStringToSign(method, path, tsSec, nonce, bodyStr);
+    let stringToSign: string;
+    if (sigVer === '2') {
+      const rawBody: string | Uint8Array =
+        rawBodyBuf !== undefined ? rawBodyBuf : req.body ? JSON.stringify(req.body) : '';
+      stringToSign = formatRestStringToSignV2(method, req.url, deviceId, tsSec, nonce, rawBody);
+    } else {
+      const path = rawPath;
+      const bodyStr = req.body ? JSON.stringify(req.body) : '';
+      stringToSign = formatRestStringToSign(method, path, tsSec, nonce, bodyStr);
+    }
 
     let publicKeyPemOrObj: any;
     try {
@@ -141,9 +187,9 @@ export function createDeviceAuthMiddleware(db: Repository) {
       return;
     }
 
-    // Store nonce valid for 5 minutes
+    // Store nonce valid for 10 minutes (2 × clock skew tolerance, SC-05)
     try {
-      await db.saveNonce(deviceId, nonce, nowMs + CLOCK_SKEW_TOLERANCE_SECONDS * 1000);
+      await db.saveNonce(deviceId, nonce, nowMs + NONCE_TTL_SECONDS * 1000);
     } catch {
       denyUnavailable();
       return;
@@ -151,5 +197,6 @@ export function createDeviceAuthMiddleware(db: Repository) {
 
     // Attach device info to request context
     (req as any).device = device;
+    (req as any).sigVer = sigVer;
   };
 }

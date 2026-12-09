@@ -209,7 +209,7 @@ export function p1363ToDer(p1363: Uint8Array): Uint8Array {
 }
 
 /**
- * Format string for REST signing according to PROTOCOL_CONTRACT.md §3:
+ * Format string for REST signing according to PROTOCOL_CONTRACT.md §3 (v1):
  * METHOD\nPATH\nX-Ts\nX-Nonce\nhex(SHA-256(body))
  */
 export function formatRestStringToSign(
@@ -221,6 +221,50 @@ export function formatRestStringToSign(
 ): string {
   const bodyHashHex = hashSha256Hex(body);
   return `${method.toUpperCase()}\n${path}\n${ts}\n${nonce}\n${bodyHashHex}`;
+}
+
+/**
+ * Canonicalize `<PATH>?<QUERY>` for SC-04 v2 signing by sorting query parameters lexically.
+ */
+export function canonicalizeUrlForSigV2(rawUrl: string): string {
+  const qIdx = rawUrl.indexOf('?');
+  if (qIdx < 0) {
+    return rawUrl;
+  }
+  const path = rawUrl.slice(0, qIdx);
+  const rawQuery = rawUrl.slice(qIdx + 1);
+  if (!rawQuery) {
+    return path;
+  }
+  const params = new URLSearchParams(rawQuery);
+  const pairs: Array<[string, string]> = [];
+  params.forEach((value, key) => {
+    pairs.push([key, value]);
+  });
+  pairs.sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[0] < b[0] ? -1 : 1));
+  const sorted = new URLSearchParams();
+  for (const [k, v] of pairs) {
+    sorted.append(k, v);
+  }
+  const qs = sorted.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+/**
+ * Format string for REST signing v2 according to SECURITY_PROTOCOL.md SC-04 (`X-Sig-Ver: 2`):
+ * SIGv2\n<METHOD>\n<PATH>?<QUERY-terurut>\n<X-Device-Id>\n<X-Ts>\n<X-Nonce>\n<hex(SHA-256(raw-body-bytes))>
+ */
+export function formatRestStringToSignV2(
+  method: string,
+  rawUrl: string,
+  deviceId: string,
+  ts: number,
+  nonce: string,
+  rawBody: string | Uint8Array = ''
+): string {
+  const canonicalUrl = canonicalizeUrlForSigV2(rawUrl);
+  const bodyHashHex = hashSha256Hex(rawBody);
+  return `SIGv2\n${method.toUpperCase()}\n${canonicalUrl}\n${deviceId}\n${ts}\n${nonce}\n${bodyHashHex}`;
 }
 
 /**

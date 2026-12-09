@@ -160,6 +160,7 @@ export class JsonRepository implements Repository {
   private dbFilePath?: string;
   private bakFilePath?: string;
   private sessionsFilePath?: string;
+  private noncesFilePath?: string;
   private pendingCommandsFilePath?: string;
   private screenshotsDir?: string;
 
@@ -179,10 +180,12 @@ export class JsonRepository implements Repository {
       this.dbFilePath = safeJoin(storageDir, 'db.json');
       this.bakFilePath = safeJoin(storageDir, 'db.json.bak');
       this.sessionsFilePath = safeJoin(storageDir, 'sessions.json');
+      this.noncesFilePath = safeJoin(storageDir, 'nonces.json');
       this.pendingCommandsFilePath = safeJoin(storageDir, 'pending-commands.json');
       this.screenshotsDir = safeJoin(storageDir, 'screenshots');
       this.loadFromDisk();
       this.loadSessionsFromDisk();
+      this.loadNoncesFromDisk();
       this.loadPendingCommandsFromDisk();
     }
   }
@@ -836,7 +839,45 @@ export class JsonRepository implements Repository {
     return Array.from(this.pairings.values());
   }
 
-  // Nonces (anti-replay)
+  // Nonces (anti-replay, SK1-3 / SC-05: persisten 0600 agar tahan restart)
+  private loadNoncesFromDisk(): void {
+    if (!this.noncesFilePath || !existsSync(this.noncesFilePath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.noncesFilePath, 'utf-8'));
+      if (!Array.isArray(parsed)) return;
+      const now = Date.now();
+      this.nonces.clear();
+      for (const n of parsed) {
+        if (
+          n &&
+          typeof n.device_id === 'string' &&
+          typeof n.nonce === 'string' &&
+          typeof n.expires_at === 'number' &&
+          n.expires_at >= now
+        ) {
+          this.nonces.set(`${n.device_id}:${n.nonce}`, n as NonceRecord);
+        }
+      }
+    } catch {
+      // Abaikan berkas nonce rusak dan mulai bersih
+    }
+  }
+
+  private persistNonces(): void {
+    if (!this.noncesFilePath || !this.storageDir) return;
+    try {
+      const now = Date.now();
+      const active = Array.from(this.nonces.values()).filter((n) => n.expires_at >= now);
+      writeAtomicSecureBytes(
+        this.noncesFilePath,
+        Buffer.from(JSON.stringify(active), 'utf-8'),
+        this.storageDir
+      );
+    } catch {
+      // ignore
+    }
+  }
+
   hasNonce(deviceId: string, nonce: string): boolean {
     const key = `${deviceId}:${nonce}`;
     const record = this.nonces.get(key);
@@ -851,14 +892,20 @@ export class JsonRepository implements Repository {
   saveNonce(deviceId: string, nonce: string, expiresAt: number): void {
     const key = `${deviceId}:${nonce}`;
     this.nonces.set(key, { device_id: deviceId, nonce, expires_at: expiresAt });
+    this.persistNonces();
   }
 
   cleanExpiredNonces(): void {
     const now = Date.now();
+    let changed = false;
     for (const [k, v] of this.nonces.entries()) {
       if (v.expires_at < now) {
         this.nonces.delete(k);
+        changed = true;
       }
+    }
+    if (changed) {
+      this.persistNonces();
     }
   }
 

@@ -16,13 +16,16 @@ import {
   type StatusPayload,
   type EventPayload
 } from '@signage/protocol';
-import { createPublicKey } from 'node:crypto';
+import { createPublicKey, randomUUID } from 'node:crypto';
 import { mergeScreenTelemetry } from '../screens/diagnostics.js';
+import { isJsonDepthAllowed, wsInboundEnvelopeSchema } from '../security/validation.js';
 
 export interface ConnectedClient {
   ws: WebSocket;
   deviceId: string;
   screenId?: string;
+  sessionId: string;
+  lastSeq: number;
   authenticated: boolean;
   lastHeartbeatAt: number;
   lastPongAt: number;
@@ -137,7 +140,17 @@ export class RealtimeService {
 
     ws.on('message', (data) => {
       try {
-        const msg: WsEnvelope = JSON.parse(data.toString());
+        const parsed = JSON.parse(data.toString());
+        if (!isJsonDepthAllowed(parsed)) {
+          ws.send(JSON.stringify({ v: 1, t: 'error', id: 'err', ts: Date.now(), p: { code: 'invalid_payload', message: 'JSON depth exceeds limit' } }));
+          return;
+        }
+        const validated = wsInboundEnvelopeSchema.safeParse(parsed);
+        if (!validated.success) {
+          ws.send(JSON.stringify({ v: 1, t: 'error', id: 'err', ts: Date.now(), p: { code: 'invalid_payload', message: 'Invalid WebSocket envelope' } }));
+          return;
+        }
+        const msg = parsed as WsEnvelope & { seq?: number };
         const res = this.handleMessage(ws, msg, (c) => {
           clearTimeout(helloTimer);
           client = c;
@@ -235,7 +248,7 @@ export class RealtimeService {
           }
 
           return thenMaybe(
-            this.db.saveNonce(device.id, hello.nonce, now + CLOCK_SKEW_TOLERANCE_SECONDS * 1000),
+            this.db.saveNonce(device.id, hello.nonce, now + CLOCK_SKEW_TOLERANCE_SECONDS * 2 * 1000),
             () =>
               thenMaybe(this.db.getScreenByDeviceId(device.id), (screen) => {
                 const saveScreenOp = screen
@@ -253,6 +266,8 @@ export class RealtimeService {
                     ws,
                     deviceId: device.id,
                     screenId: screen?.id,
+                    sessionId: randomUUID(),
+                    lastSeq: -1,
                     authenticated: true,
                     lastHeartbeatAt: now,
                     lastPongAt: now,
@@ -333,6 +348,8 @@ export class RealtimeService {
                         ts: Date.now(),
                         p: {
                           server_time: Date.now(),
+                          session_id: client.sessionId,
+                          sig_ver: 2,
                           heartbeat_s: heartbeatS,
                           manifest_version: manifest ? manifest.version : ''
                         }
@@ -366,6 +383,24 @@ export class RealtimeService {
     if (!client || !client.authenticated) {
       ws.close(1008, 'Unauthenticated');
       return;
+    }
+
+    // SC-06 / SEC-T27: Validasi nomor urut `seq` monoton per sesi bila disertakan klien
+    const seq = (envelope as any).seq;
+    if (typeof seq === 'number') {
+      if (!Number.isInteger(seq) || seq <= client.lastSeq) {
+        ws.send(
+          JSON.stringify({
+            v: 1,
+            t: 'error',
+            id: id || 'err',
+            ts: Date.now(),
+            p: { code: 'seq_rollback', message: 'WebSocket sequence number must strictly increase' }
+          })
+        );
+        return;
+      }
+      client.lastSeq = seq;
     }
 
     if (t === 'heartbeat') {

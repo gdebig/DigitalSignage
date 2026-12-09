@@ -95,7 +95,9 @@ const envSchema = z.object({
   API_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   WS_MAX_CONNECTIONS_PER_IP: z.coerce.number().int().positive().optional(),
   WS_MAX_CONNECTIONS_TOTAL: z.coerce.number().int().positive().default(500),
-  WS_MAX_PAYLOAD_BYTES: z.coerce.number().int().positive().default(1024 * 1024)
+  WS_MAX_PAYLOAD_BYTES: z.coerce.number().int().positive().default(1024 * 1024),
+  // SK1-3 / SC-04: Tanggal penghentian tanda tangan v1 (ISO-8601); bila terlampaui, hanya X-Sig-Ver: 2 yang diterima
+  SIG_V1_DEPRECATION_DATE: z.string().optional()
 });
 
 export type Config = z.infer<typeof envSchema>;

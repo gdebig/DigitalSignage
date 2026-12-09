@@ -56,6 +56,12 @@ import {
   mergeScreenTelemetry
 } from './screens/diagnostics.js';
 import { registerSecurityHeaders } from './security/headers.js';
+import {
+  isJsonDepthAllowed,
+  playerEventBodySchema,
+  playerStatusBodySchema,
+  playerUploadBodySchema
+} from './security/validation.js';
 import { pairingRegisterRequestSchema } from '@signage/protocol';
 
 export interface BuildAppOptions {
@@ -184,9 +190,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   // Register global SV-09 security headers & API Cache-Control: no-store (SK0-6 / SEC-T09)
   registerSecurityHeaders(app);
 
-  // Allow empty body on application/json requests without throwing 400 Bad Request
-  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
-    const str = typeof body === 'string' ? body : (body ? (body as Buffer).toString('utf-8') : '');
+  // SK1-3 / SC-04: Simpan byte mentah badan (`rawBody`) sebelum parsing JSON agar verifikasi X-Sig-Ver: 2 presisi per byte
+  app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, body, done) => {
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(body || '', 'utf-8');
+    (req as any).rawBody = buf;
+    const str = buf.toString('utf-8');
     if (!str || str.trim() === '') {
       done(null, {});
       return;
@@ -226,7 +234,10 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     await db.close();
   });
 
-  const deviceAuthMiddleware = createDeviceAuthMiddleware(db);
+  const deviceAuthMiddleware = createDeviceAuthMiddleware(db, {
+    sigV1DeprecationDate: config.SIG_V1_DEPRECATION_DATE,
+    serverStartedAtSec: Math.floor(Date.now() / 1000)
+  });
 
   // Helper to locate compiled CMS SPA dist directory
   const candidateCmsPaths = [
@@ -348,10 +359,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     return reply.status(204).send();
   });
 
-  // 2. Ops & Monitoring (S0-7: /healthz 503 saat repository tidak sehat + X-Server-Time untuk bootstrap jam)
+  // 2. Ops & Monitoring (S0-7: /healthz 503 saat repository tidak sehat + X-Server-Time + SK1-3 X-Sig-Ver: 2)
   app.get('/healthz', async (_req, reply) => {
     const { statusCode, body } = await opsService.getHealth();
     reply.header('X-Server-Time', body.timestamp);
+    reply.header('X-Sig-Ver', '2');
     return reply.status(statusCode).send(body);
   });
   app.get('/metrics', async () => await opsService.getMetrics());
@@ -1194,41 +1206,62 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
       return reply.send(stream);
     });
 
-    // Node status update (S1-8: simpan juga telemetri disk, suhu, error_count, failed_assets)
+    // Node status update (S1-8 + SK1-3 SC-10 strict Zod + JSON depth <= 8)
     playerRoutes.post('/api/v1/player/status', async (req, reply) => {
       const device = (req as any).device;
+      if (!isJsonDepthAllowed(req.body)) {
+        return reply.status(400).send({ error: 'Payload JSON terlalu dalam', code: 'invalid_payload' });
+      }
+      const parsed = playerStatusBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Payload status tidak valid', code: 'invalid_payload' });
+      }
       const screen = await db.getScreenByDeviceId(device.id);
-      const body = (req.body as any) || {};
+      const body = parsed.data;
       if (screen) {
         if (body.state) {
           screen.status = body.state;
         }
         screen.last_heartbeat_at = Date.now();
-        screen.diagnostics = mergeScreenTelemetry(screen.diagnostics, body);
+        screen.diagnostics = mergeScreenTelemetry(screen.diagnostics, body as any);
         await db.saveScreen(screen);
       }
       return { ok: true };
     });
 
-    // Node event delivery
+    // Node event delivery (SK1-3 SC-09/SC-10 strict Zod + detail <= 4 KiB + depth <= 8)
     playerRoutes.post('/api/v1/player/events', async (req, reply) => {
       const device = (req as any).device;
-      const body = req.body as any;
+      if (!isJsonDepthAllowed(req.body)) {
+        return reply.status(400).send({ error: 'Payload JSON terlalu dalam', code: 'invalid_payload' });
+      }
+      const parsed = playerEventBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Payload event tidak valid', code: 'invalid_payload' });
+      }
+      const body = parsed.data;
       await db.saveEvent({
-        id: randomUUID(),
+        id: body.id || randomUUID(),
         device_id: device.id,
-        kind: body.kind || 'unknown',
+        kind: body.kind,
         detail: body.detail || {},
-        ts: Date.now()
+        ts: body.ts || Date.now()
       });
       return { ok: true };
     });
 
-    // Node screenshot / logs upload
+    // Node screenshot / logs upload (SK1-3 SC-09/SC-10 strict Zod)
     playerRoutes.post('/api/v1/player/uploads', async (req, reply) => {
       const device = (req as any).device;
-      const body = req.body as any;
-      if (body && body.type === 'screenshot' && body.data) {
+      if (!isJsonDepthAllowed(req.body)) {
+        return reply.status(400).send({ error: 'Payload JSON terlalu dalam', code: 'invalid_payload' });
+      }
+      const parsed = playerUploadBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Payload upload tidak valid', code: 'invalid_payload' });
+      }
+      const body = parsed.data;
+      if (body.type === 'screenshot' && body.data) {
         const screen = await db.getScreenByDeviceId(device.id);
         if (screen) {
           await db.saveScreenScreenshot(screen.id, String(body.data), body.captured_at || Date.now());
@@ -1257,8 +1290,28 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     });
   });
 
-  // 5. WebSocket Endpoint
+  // 5. WebSocket Endpoint (SK1-3 / SC-06 / SC-18 / SEC-T27: tolak header Origin peramban & subprotokol asing)
   app.register(async (wsRoutes) => {
+    wsRoutes.addHook('onRequest', async (req, reply) => {
+      if (req.headers.origin) {
+        reply.status(403).send({
+          error: 'Browser Origin header is forbidden on /ws/player',
+          code: 'ws_origin_forbidden'
+        });
+        return reply;
+      }
+      const protoHeader = req.headers['sec-websocket-protocol'];
+      if (typeof protoHeader === 'string' && protoHeader.trim()) {
+        const offered = protoHeader.split(',').map((s) => s.trim());
+        if (!offered.includes('signage.v1')) {
+          reply.status(400).send({
+            error: 'Unsupported WebSocket subprotocol',
+            code: 'unsupported_subprotocol'
+          });
+          return reply;
+        }
+      }
+    });
     wsRoutes.get('/ws/player', { websocket: true }, (connection: any, req: any) => {
       const socket = connection.socket || connection;
       realtimeService.handleConnection(socket, req?.ip || 'unknown');
