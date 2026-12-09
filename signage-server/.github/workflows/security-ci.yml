@@ -1,0 +1,65 @@
+name: Security CI (SV-19 / SK1-9)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  security-gate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: signage-server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm & Node.js 22
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: signage-server/pnpm-lock.yaml
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, Route Access Gate, Lint & Typecheck
+        run: |
+          pnpm build
+          pnpm lint
+          pnpm typecheck
+
+      - name: Run full Security Test Suite (SEC-T01..T29)
+        run: pnpm test:security
+
+      - name: Dependency Vulnerability Audit (fail on High/Critical)
+        run: pnpm audit --audit-level=high
+
+      - name: Secret Scan (offline & gitleaks)
+        run: |
+          node scripts/secret-scan.mjs
+          if command -v gitleaks >/dev/null 2>&1; then
+            gitleaks detect --source . --no-banner --redact
+          fi
+
+      - name: Generate CycloneDX 1.5 SBOM
+        run: node scripts/generate-sbom.mjs --out reports/sbom.cdx.json
+
+      - name: Trivy Filesystem & Container Config Scan (fail on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: signage-server
+          severity: CRITICAL,HIGH
+          exit-code: "1"
