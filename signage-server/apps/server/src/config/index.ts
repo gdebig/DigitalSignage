@@ -89,7 +89,13 @@ const envSchema = z.object({
       (v) => (typeof v === 'string' ? v.toLowerCase() === 'true' || v === '1' : Boolean(v)),
       z.boolean()
     )
-    .default(false)
+    .default(false),
+  // SK1-2 / SV-28 / SC-09: Rate limit API global & batas koneksi/payload WebSocket
+  API_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(600),
+  API_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  WS_MAX_CONNECTIONS_PER_IP: z.coerce.number().int().positive().optional(),
+  WS_MAX_CONNECTIONS_TOTAL: z.coerce.number().int().positive().default(500),
+  WS_MAX_PAYLOAD_BYTES: z.coerce.number().int().positive().default(1024 * 1024)
 });
 
 export type Config = z.infer<typeof envSchema>;

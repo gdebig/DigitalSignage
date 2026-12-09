@@ -31,6 +31,9 @@ export function registerSecurityHeaders(app: FastifyInstance): void {
     if (!reply.hasHeader('Cross-Origin-Opener-Policy')) {
       reply.header('Cross-Origin-Opener-Policy', 'same-origin');
     }
+    if (!reply.hasHeader('Cross-Origin-Resource-Policy')) {
+      reply.header('Cross-Origin-Resource-Policy', 'same-origin');
+    }
     if (!reply.hasHeader('Strict-Transport-Security')) {
       reply.header('Strict-Transport-Security', SV09_HSTS);
     }

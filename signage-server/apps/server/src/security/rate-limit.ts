@@ -1,4 +1,6 @@
+import type { FastifyInstance } from 'fastify';
 import { PAIRING_RATE_LIMIT_MAX_PER_MINUTE } from '@signage/protocol';
+import type { Config } from '../config/index.js';
 
 export interface RateLimitDecision {
   allowed: boolean;
@@ -65,4 +67,37 @@ export class PairingRateLimiter {
       retryAfterSeconds: 0
     };
   }
+}
+
+/**
+ * SK1-2 / SV-28: Pembatas laju HTTP API global per IP (menghormati `TRUST_PROXY` melalui `req.ip`).
+ * Memasang header `X-RateLimit-Limit`, `X-RateLimit-Remaining`, dan `Retry-After` pada `429`.
+ */
+export function registerGlobalRateLimit(app: FastifyInstance, config: Config): void {
+  const maxRequests = config.API_RATE_LIMIT_MAX ?? 600;
+  const windowMs = config.API_RATE_LIMIT_WINDOW_MS ?? 60_000;
+  const limiter = new PairingRateLimiter({ maxRequests, windowMs });
+
+  app.addHook('onRequest', async (req, reply) => {
+    const url = req.url || '';
+    if (!url.startsWith('/api/')) {
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    const decision = limiter.consume(clientIp);
+    reply.header('X-RateLimit-Limit', String(maxRequests));
+    reply.header('X-RateLimit-Remaining', String(decision.remaining));
+
+    if (!decision.allowed) {
+      reply
+        .header('Retry-After', String(decision.retryAfterSeconds))
+        .status(429)
+        .send({
+          error: 'Terlalu banyak permintaan API dari alamat IP ini. Silakan coba lagi nanti.',
+          code: 'rate_limited'
+        });
+      return reply;
+    }
+  });
 }

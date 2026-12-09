@@ -43,15 +43,21 @@ export interface SseClient {
 export interface RealtimeServiceOptions {
   pingIntervalMs?: number;
   sseKeepaliveMs?: number;
+  maxConnectionsPerIp?: number;
+  maxConnectionsTotal?: number;
 }
 
 export class RealtimeService {
   private clients = new Map<string, ConnectedClient>(); // key: deviceId
   private sseClients = new Map<string, SseClient>(); // key: deviceId
+  private activeWs = new Set<WebSocket>();
+  private activeWsByIp = new Map<string, Set<WebSocket>>();
   private offlineCheckInterval?: NodeJS.Timeout;
   private readonly pingIntervalMs: number;
   private readonly pongTimeoutMs: number;
   private readonly sseKeepaliveMs: number;
+  private readonly maxConnectionsPerIp: number;
+  private readonly maxConnectionsTotal: number;
 
   constructor(
     private db: Repository,
@@ -62,6 +68,8 @@ export class RealtimeService {
     this.pingIntervalMs = options.pingIntervalMs ?? WS_PING_INTERVAL_SECONDS * 1000;
     this.pongTimeoutMs = 2 * this.pingIntervalMs;
     this.sseKeepaliveMs = options.sseKeepaliveMs ?? 25_000;
+    this.maxConnectionsPerIp = options.maxConnectionsPerIp ?? 20;
+    this.maxConnectionsTotal = options.maxConnectionsTotal ?? 500;
     this.startOfflineChecker();
   }
 
@@ -88,7 +96,26 @@ export class RealtimeService {
     }
   }
 
-  handleConnection(ws: WebSocket) {
+  handleConnection(ws: WebSocket, clientIp = 'unknown') {
+    const normalizedIp = (clientIp || 'unknown').trim() || 'unknown';
+    const ipSet = this.activeWsByIp.get(normalizedIp);
+    const currentIpCount = ipSet?.size ?? 0;
+    if (this.activeWs.size >= this.maxConnectionsTotal || currentIpCount >= this.maxConnectionsPerIp) {
+      try {
+        ws.close(1013, 'Too many WebSocket connections');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    this.activeWs.add(ws);
+    if (ipSet) {
+      ipSet.add(ws);
+    } else {
+      this.activeWsByIp.set(normalizedIp, new Set([ws]));
+    }
+
     let client: ConnectedClient | null = null;
 
     // Timeout: client must send `hello` within 5 seconds
@@ -127,6 +154,14 @@ export class RealtimeService {
 
     ws.on('close', () => {
       clearTimeout(helloTimer);
+      this.activeWs.delete(ws);
+      const set = this.activeWsByIp.get(normalizedIp);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) {
+          this.activeWsByIp.delete(normalizedIp);
+        }
+      }
       if (client) {
         if (client.pingTimer) clearInterval(client.pingTimer);
         if (client.helloTimer) clearTimeout(client.helloTimer);

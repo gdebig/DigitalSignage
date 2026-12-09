@@ -49,7 +49,7 @@ import {
   setSessionCookie
 } from './security/csrf.js';
 import { validateProductionSecrets } from './security/secrets.js';
-import { PairingRateLimiter } from './security/rate-limit.js';
+import { PairingRateLimiter, registerGlobalRateLimit } from './security/rate-limit.js';
 import {
   enrichScreensWithDiagnostics,
   enrichScreenWithDiagnostics,
@@ -91,7 +91,11 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
   const manifestService = new ManifestService(db, keyService, {
     fallbackAllMedia: config.MANIFEST_FALLBACK_ALL_MEDIA
   });
-  const realtimeService = new RealtimeService(db, keyService, manifestService);
+  const wsMaxPerIp = config.WS_MAX_CONNECTIONS_PER_IP ?? (isTestEnv ? 100 : 20);
+  const realtimeService = new RealtimeService(db, keyService, manifestService, {
+    maxConnectionsPerIp: wsMaxPerIp,
+    maxConnectionsTotal: config.WS_MAX_CONNECTIONS_TOTAL ?? 500
+  });
   const mediaService = new MediaService(db, config.STORAGE_DIR);
   const updatesService = new UpdatesService(config.RELEASE_SIGNING_KEY, config.STORAGE_DIR);
   const enrollmentService = new EnrollmentService(config.STORAGE_DIR);
@@ -165,7 +169,14 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
     }
   });
 
-  app.register(fastifyWebsocket);
+  app.register(fastifyWebsocket, {
+    options: {
+      maxPayload: config.WS_MAX_PAYLOAD_BYTES ?? 1024 * 1024
+    }
+  });
+
+  // SK1-2 / SV-28: Global HTTP API rate limit per IP (menghormati TRUST_PROXY)
+  registerGlobalRateLimit(app, config);
 
   // Register global default-deny, RBAC & CSRF route access control (SK0-1 / SK0-4 / SV-01 / SV-02 / SV-06)
   registerRouteAccessControl(app, db, authService, config);
@@ -1248,9 +1259,9 @@ export function buildApp(config: Config, options?: BuildAppOptions): FastifyInst
 
   // 5. WebSocket Endpoint
   app.register(async (wsRoutes) => {
-    wsRoutes.get('/ws/player', { websocket: true }, (connection: any) => {
+    wsRoutes.get('/ws/player', { websocket: true }, (connection: any, req: any) => {
       const socket = connection.socket || connection;
-      realtimeService.handleConnection(socket);
+      realtimeService.handleConnection(socket, req?.ip || 'unknown');
     });
   });
 
