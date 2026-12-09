@@ -8,6 +8,7 @@ export interface CommandCallbacks {
   onReset?: () => void;
   onMigrate?: (newServerUrl: string, newFingerprint: string) => void;
   onPower?: (state: 'on' | 'standby') => Promise<void> | void;
+  onTokenRotate?: (newToken: string, graceExpiresAt?: number) => Promise<void> | void;
 }
 
 export class CommandHandler {
@@ -54,6 +55,18 @@ export class CommandHandler {
         const targetState = payload.state ?? params.state;
         if (targetState === 'on' || targetState === 'standby') {
           await this.callbacks.onPower?.(targetState);
+        }
+        break;
+      }
+
+      case 'cmd.token.rotate': {
+        const newToken = payload.new_token ?? params.new_token;
+        const graceExpiresAt = payload.grace_expires_at ?? params.grace_expires_at;
+        if (typeof newToken === 'string' && newToken.length > 0) {
+          await this.callbacks.onTokenRotate?.(
+            newToken,
+            typeof graceExpiresAt === 'number' ? graceExpiresAt : undefined
+          );
         }
         break;
       }

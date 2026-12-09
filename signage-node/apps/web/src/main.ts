@@ -11,7 +11,7 @@ import {
   renderPairingQrSvg,
   type DeviceInfoAdapter
 } from '@signage/player-core';
-import { hashSha256Hex, type PinVerifier } from '@signage/protocol';
+import { computeDeviceKeyFingerprint, type PinVerifier } from '@signage/protocol';
 import {
   WebNetAdapter,
   WebKeyStoreAdapter,
@@ -148,7 +148,7 @@ async function bootstrap() {
 
   try {
     const pubJwk = await keyStore.getPublicKeyJwk();
-    deviceKeyFingerprint = hashSha256Hex(JSON.stringify(pubJwk)).slice(0, 24).toUpperCase();
+    deviceKeyFingerprint = computeDeviceKeyFingerprint(pubJwk as Record<string, any>);
   } catch {
     deviceKeyFingerprint = 'N/A';
   }

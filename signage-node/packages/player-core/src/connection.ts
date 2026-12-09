@@ -108,6 +108,8 @@ export class ConnectionManager {
   private retryAfterUntilMs = 0;
   private connected = false;
   private stopped = false;
+  private sessionId: string | null = null;
+  private outgoingSeq = 0;
 
   private readonly rng: () => number;
   private readonly bootJitterMaxSeconds: number;
@@ -164,6 +166,10 @@ export class ConnectionManager {
 
   getMode(): TransportMode {
     return this.mode;
+  }
+
+  getSessionId(): string | null {
+    return this.sessionId;
   }
 
   /**
@@ -264,6 +270,8 @@ export class ConnectionManager {
 
     // Tutup soket lama sebelum membuka soket baru (N0-4)
     this.closeExistingSocket();
+    this.sessionId = null;
+    this.outgoingSeq = 0;
 
     const wsUrl = this.serverUrl.replace(/^http/, 'ws') + '/ws/player';
     let socket: any;
@@ -352,6 +360,10 @@ export class ConnectionManager {
     const { t, p, id } = envelope;
 
     if (t === 'welcome') {
+      this.sessionId = typeof p?.session_id === 'string' && p.session_id.length > 0 ? p.session_id : null;
+      if (p?.sig_ver === 2) {
+        this.signer.setSigVersion(2);
+      }
       this.events.onWelcome?.(p);
     } else if (t === 'manifest_changed' || t === 'manifest.changed') {
       this.events.onManifestChanged?.(p?.version);
@@ -385,11 +397,13 @@ export class ConnectionManager {
 
   sendWsMessage(t: string, p: any, ackId?: string) {
     if (this.ws && this.connected && !this.stopped) {
+      this.outgoingSeq += 1;
       const envelope: WsEnvelope = {
         v: 1,
         t,
         id: ackId || `msg-${Date.now()}`,
         ts: this.clock.getCorrectedTimeMs(),
+        seq: this.outgoingSeq,
         p
       };
       this.ws.send(JSON.stringify(envelope));

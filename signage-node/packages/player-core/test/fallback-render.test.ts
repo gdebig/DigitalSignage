@@ -324,10 +324,15 @@ describe('N0-8 Cadangan tampilan & lewati item rusak', () => {
     const renderErrors = sentEvents.filter((e) => e.kind === 'render_error');
     expect(renderErrors.length).toBe(2);
 
-    // Manifest baru me-reset status item gagal
+    // Manifest baru me-reset status item gagal (konten web diizinkan saat profil web-enabled + allowlist sesuai SN1-2)
+    player.renderer.setContentProfile('web-enabled');
     const recoveredManifest: Manifest = {
       ...manifest,
       version: 'v-n08-2',
+      policy: {
+        ...manifest.policy,
+        domain_allowlist: ['example.local']
+      },
       items: {
         'root-pl': { id: 'root-pl', type: 'playlist', priority: 1, children: ['item-bad-1'] },
         'item-bad-1': { id: 'item-bad-1', type: 'web', url: 'https://example.local/ok', duration: 20, priority: 1 }

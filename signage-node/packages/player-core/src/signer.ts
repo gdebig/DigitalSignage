@@ -2,7 +2,9 @@ import { p256 } from '@noble/curves/nist.js';
 import {
   base64UrlDecode,
   canonicalizeJson,
+  computeDeviceKeyFingerprint,
   formatRestStringToSign,
+  formatRestStringToSignV2,
   type Manifest,
   type SigningKeyInfo
 } from '@signage/protocol';
@@ -123,6 +125,7 @@ export class SignerManager {
   private executedCommandIds: string[] = [];
   private executedCommandSet = new Set<string>();
   private lastManifestSerial: number | null = null;
+  private sigVersion: 1 | 2 = 2;
 
   constructor(
     private keyStore: KeyStoreAdapter,
@@ -132,6 +135,25 @@ export class SignerManager {
     private storage?: StorageAdapter,
     private expectedScreenId?: string
   ) {}
+
+  setSigVersion(version: 1 | 2) {
+    this.sigVersion = version;
+  }
+
+  getSigVersion(): 1 | 2 {
+    return this.sigVersion;
+  }
+
+  setDeviceToken(token: string) {
+    if (typeof token === 'string' && token.length > 0) {
+      this.deviceToken = token;
+    }
+  }
+
+  async getKeyFingerprint(): Promise<string> {
+    const pubJwk = await this.keyStore.getPublicKeyJwk();
+    return computeDeviceKeyFingerprint(pubJwk as Record<string, any>);
+  }
 
   setExpectedScreenId(screenId: string | undefined) {
     this.expectedScreenId = screenId;
@@ -240,6 +262,19 @@ export class SignerManager {
   ): Promise<Record<string, string>> {
     const tsSec = this.clock.getCorrectedTimeSec();
     const nonce = generateNonce();
+    if (this.sigVersion === 2) {
+      const stringToSign = formatRestStringToSignV2(method, path, this.deviceId, tsSec, nonce, body);
+      const sig = await this.keyStore.signP1363(stringToSign);
+      return {
+        Authorization: `Device ${this.deviceToken}`,
+        'X-Device-Id': this.deviceId,
+        'X-Ts': tsSec.toString(),
+        'X-Nonce': nonce,
+        'X-Sig-Ver': '2',
+        'X-Sig': sig
+      };
+    }
+
     const stringToSign = formatRestStringToSign(method, path, tsSec, nonce, body);
     const sig = await this.keyStore.signP1363(stringToSign);
 

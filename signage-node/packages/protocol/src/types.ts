@@ -12,7 +12,8 @@ export type CommandKind =
   | 'cmd.rename'
   | 'cmd.reset'
   | 'cmd.migrate'
-  | 'cmd.power';
+  | 'cmd.power'
+  | 'cmd.token.rotate';
 
 export type EventKind =
   | 'fullscreen_exit'
@@ -82,6 +83,7 @@ export interface WsEnvelope<T = any> {
   t: string;
   id: string;
   ts: number;
+  seq?: number;
   p: T;
 }
 
@@ -100,6 +102,8 @@ export interface WelcomePayload {
   server_time: number;
   heartbeat_s: number;
   manifest_version: string;
+  session_id?: string;
+  sig_ver?: number;
 }
 
 export type DisplayPowerDesired = 'on' | 'standby' | 'unknown';

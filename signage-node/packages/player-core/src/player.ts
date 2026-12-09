@@ -213,7 +213,29 @@ export class PlayerCore {
         }
         return b64;
       },
-      onMigrate: this.config.commandCallbacks?.onMigrate
+      onMigrate: this.config.commandCallbacks?.onMigrate,
+      onPower: this.config.commandCallbacks?.onPower,
+      onTokenRotate: async (newToken: string, graceExpiresAt?: number) => {
+        this.signer.setDeviceToken(newToken);
+        this.config.deviceToken = newToken;
+        try {
+          const rawCfg = await this.storage.getItem('player_config');
+          if (rawCfg) {
+            const parsed = JSON.parse(rawCfg);
+            parsed.deviceToken = newToken;
+            await this.storage.setItem('player_config', JSON.stringify(parsed));
+          }
+        } catch {}
+        // Konfirmasi pemakaian token baru agar server langsung mencabut grace token lama (SC-12)
+        try {
+          const headers = await this.signer.buildSignedRestHeaders('GET', '/api/v1/player/check', '');
+          await this.net.fetch(`${this.config.serverUrl}/api/v1/player/check`, {
+            method: 'GET',
+            headers
+          });
+        } catch {}
+        await this.config.commandCallbacks?.onTokenRotate?.(newToken, graceExpiresAt);
+      }
     });
 
     this.lock = new LockManager(this.telemetry, this.storage, this.clock);

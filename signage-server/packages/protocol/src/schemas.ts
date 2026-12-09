@@ -14,7 +14,8 @@ export const commandKindSchema = z.enum([
   'cmd.rename',
   'cmd.reset',
   'cmd.migrate',
-  'cmd.power'
+  'cmd.power',
+  'cmd.token.rotate'
 ]);
 
 export const eventKindSchema = z.enum([
@@ -78,6 +79,7 @@ export const wsEnvelopeSchema = z.object({
   t: z.string().min(1),
   id: z.string().uuid().or(z.string().min(1)),
   ts: z.number().int().positive(),
+  seq: z.number().int().positive().optional(),
   p: z.any()
 });
 
@@ -95,7 +97,9 @@ export const helloPayloadSchema = z.object({
 export const welcomePayloadSchema = z.object({
   server_time: z.number().int().positive(),
   heartbeat_s: z.number().int().positive(),
-  manifest_version: z.string().min(1)
+  manifest_version: z.string().min(1),
+  session_id: z.string().min(1).optional(),
+  sig_ver: z.number().int().positive().optional()
 });
 
 export const displayPowerDesiredSchema = z.enum(['on', 'standby', 'unknown']);
@@ -280,5 +284,6 @@ export const pairingRegisterResponseSchema = z.object({
   pairing_code: z.string().length(6),
   qr_token: z.string().min(1),
   poll_token: z.string().min(1),
-  expires_in: z.number().int().positive()
+  expires_in: z.number().int().positive(),
+  key_fingerprint: z.string().min(1).optional()
 });
