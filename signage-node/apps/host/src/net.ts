@@ -27,8 +27,19 @@ const ALLOWED_UPSTREAM_RESPONSE_HEADERS = [
 
 export interface HostNetProxyOptions {
   caFingerprint?: string;
+  /** DEC-008: Default false (SECURE_CONNECTION=0 -> LAN HTTP & HTTPS diizinkan; HTTPS tetap wajib CA pinning). */
+  secureConnection?: boolean;
   allowInsecureNetProxy?: boolean;
   requestTimeoutMs?: number;
+}
+
+/**
+ * DEC-008: Membaca status `SECURE_CONNECTION` (default `0` / `false` agar LAN HTTP bekerja out-of-the-box).
+ * Setel `SECURE_CONNECTION=1` untuk mewajibkan HTTPS/WSS + CA pinning secara ketat.
+ */
+export function isSecureConnectionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env.SECURE_CONNECTION ?? '0').trim().toLowerCase();
+  return raw === '1' || raw === 'true';
 }
 
 /**
@@ -276,9 +287,10 @@ export async function handleHostNetFetch(
   store: HostStateStore,
   options: HostNetProxyOptions = {}
 ): Promise<void> {
+  const requireSecure = options.secureConnection ?? isSecureConnectionEnabled();
   const allowInsecure =
     options.allowInsecureNetProxy ??
-    (process.env.NODE_ENV !== 'production' && process.env.SIGNAGE_ALLOW_INSECURE === '1');
+    (!requireSecure || (process.env.NODE_ENV !== 'production' && process.env.SIGNAGE_ALLOW_INSECURE === '1'));
 
   const rawTarget = String(req.headers['x-signage-target-url'] || '').trim();
   const allowedProtos = allowInsecure ? new Set(['https:', 'http:']) : new Set(['https:']);
@@ -455,9 +467,10 @@ export function attachHostWsProxy(
     }
 
     const targetParam = parsedUrl.searchParams.get('target') || '';
+    const requireSecure = options.secureConnection ?? isSecureConnectionEnabled();
     const allowInsecure =
       options.allowInsecureNetProxy ??
-      (process.env.NODE_ENV !== 'production' && process.env.SIGNAGE_ALLOW_INSECURE === '1');
+      (!requireSecure || (process.env.NODE_ENV !== 'production' && process.env.SIGNAGE_ALLOW_INSECURE === '1'));
     const allowedWsProtos = allowInsecure ? new Set(['wss:', 'ws:']) : new Set(['wss:']);
     const validatedTarget = parseValidatedTargetUrl(targetParam, allowedWsProtos);
     if (!validatedTarget.ok) {

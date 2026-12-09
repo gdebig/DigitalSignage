@@ -16,7 +16,7 @@ import { HostWatchdog } from './watchdog.js';
 import { HostEventQueue } from './event-queue.js';
 import { captureHostScreenshot, readSystemInfo } from './sysinfo.js';
 import { loadProvisioningConfig } from './provisioning.js';
-import { attachHostWsProxy, handleHostNetFetch } from './net.js';
+import { attachHostWsProxy, handleHostNetFetch, isSecureConnectionEnabled } from './net.js';
 import { LinuxCecDisplayPowerAdapter } from './display-power.js';
 import type { SdNotifyOptions } from './sd-notify.js';
 
@@ -89,6 +89,8 @@ export interface HostServerOptions {
   mdnsDiscoverer?: () => Promise<string[]>;
   allowInsecureProvisioning?: boolean;
   caFingerprint?: string;
+  /** DEC-008: Default false (`SECURE_CONNECTION=0`). Jika true (`1`), tolak HTTP/WS polos. */
+  secureConnection?: boolean;
   allowInsecureNetProxy?: boolean;
   maxApiRequestsPerMinute?: number;
   displayPowerAdapter?: {
@@ -150,10 +152,11 @@ function readRequestBody(req: IncomingMessage, maxBytes = MAX_JSON_BODY_BYTES): 
   });
 }
 
-function injectHostMeta(html: string, hostToken: string): string {
+function injectHostMeta(html: string, hostToken: string, secureConnection: boolean): string {
   const metaTags =
     `<meta name="signage-shell" content="host">\n` +
-    `<meta name="signage-host-token" content="${hostToken}">\n`;
+    `<meta name="signage-host-token" content="${hostToken}">\n` +
+    `<meta name="signage-secure-connection" content="${secureConnection ? '1' : '0'}">\n`;
   if (/<\/head>/i.test(html)) {
     return html.replace(/<\/head>/i, `${metaTags}</head>`);
   }
@@ -164,6 +167,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
   const host = assertLoopbackHost(options.host ?? LOOPBACK_HOST);
   const requestedPort = options.port ?? 5174;
   const hostToken = options.hostToken || randomBytes(32).toString('hex');
+  const secureConnection = options.secureConnection ?? isSecureConnectionEnabled();
   const store = new HostStateStore(options.stateDir);
   const mediaStore = new HostMediaStore(options.stateDir);
   const eventQueue = new HostEventQueue(options.stateDir);
@@ -211,6 +215,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
         ok: true,
         shell: 'host',
         version: HOST_VERSION,
+        secure_connection: secureConnection,
         uptime_s: Math.floor((Date.now() - startedAt) / 1000),
         renderer_alive: watchdog.isRendererAlive(),
         last_alive_age_ms: watchdog.getLastAliveAgeMs(),
@@ -313,6 +318,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
         if (pathname === '/__net/fetch' && method === 'POST') {
           await handleHostNetFetch(req, res, store, {
             caFingerprint: options.caFingerprint,
+            secureConnection,
             allowInsecureNetProxy: options.allowInsecureNetProxy
           });
           return;
@@ -331,7 +337,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
           const provisioning = await loadProvisioningConfig({
             stateDir: options.stateDir,
             bootConfigPath: options.bootConfigPath,
-            allowInsecure: options.allowInsecureProvisioning,
+            allowInsecure: options.allowInsecureProvisioning ?? !secureConnection,
             mdnsDiscoverer: options.mdnsDiscoverer,
             deviceSuffix
           });
@@ -649,7 +655,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
     applyBaseSecurityHeaders(res);
 
     if (targetPath === join(webDistDir, 'index.html')) {
-      const html = injectHostMeta(readFileSync(targetPath, 'utf8'), hostToken);
+      const html = injectHostMeta(readFileSync(targetPath, 'utf8'), hostToken, secureConnection);
       const buf = Buffer.from(html, 'utf8');
       res.writeHead(200, {
         'Content-Type': mime,
@@ -681,6 +687,7 @@ export function createHostServer(options: HostServerOptions): HostServerInstance
   // N1-10: Pasang proksi WebSocket loopback `/__net/ws` dengan TLS pinning
   const wsProxy = attachHostWsProxy(server, store, hostToken, () => boundPort, {
     caFingerprint: options.caFingerprint,
+    secureConnection,
     allowInsecureNetProxy: options.allowInsecureNetProxy
   });
 

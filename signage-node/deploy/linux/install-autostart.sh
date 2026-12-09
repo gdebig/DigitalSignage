@@ -15,6 +15,7 @@ SERVICE_DEST="/etc/systemd/system/signage-node.service"
 
 DRY_RUN=0
 ENABLE_HARDEN=0
+SECURE_CONNECTION=0
 SERVER_URL=""
 CA_FINGERPRINT=""
 DATA_PARTITION=""
@@ -25,8 +26,9 @@ usage() {
 Penggunaan: install-autostart.sh [opsi]
 
 Opsi:
-  --server-url <https://...>     URL server CMS (wajib skema https://)
-  --ca-fingerprint <64-hex>      Sidik jari SHA-256 Root CA server (64 karakter hex)
+  --server-url <url>             URL server CMS (http:// atau https://; wajib https:// jika --secure-connection 1)
+  --ca-fingerprint <64-hex>      Sidik jari SHA-256 Root CA server (wajib jika https://, opsional jika http://)
+  --secure-connection <0|1>      Wajibkan HTTPS + CA pinning (default: 0 untuk LAN HTTP)
   --data-partition <device>      Pasang partisi data persisten SIGNAGE_DATA ke /var/lib/signage
   --harden                       Terapkan pengerasan OS penuh (ND-01/02/03/07/09/13: signage-ui, polkit, nftables, usbguard, Chromium policy, VT lock, ctrl-alt-del mask)
   --overlay                      Aktifkan root read-only (overlayfs) sebagai langkah TERAKHIR (profil A)
@@ -48,10 +50,21 @@ run_cmd() {
 }
 
 validate_inputs() {
+  if [[ "$SECURE_CONNECTION" != "0" && "$SECURE_CONNECTION" != "1" ]]; then
+    echo "[install-autostart] ERROR: --secure-connection wajib bernilai 0 atau 1 (diterima: ${SECURE_CONNECTION})" >&2
+    exit 1
+  fi
   if [[ -n "$SERVER_URL" ]]; then
-    if [[ ! "$SERVER_URL" =~ ^https://[^[:space:]]+$ ]]; then
-      echo "[install-autostart] ERROR: --server-url wajib menggunakan skema https:// (diterima: ${SERVER_URL})" >&2
-      exit 1
+    if [[ "$SECURE_CONNECTION" -eq 1 ]]; then
+      if [[ ! "$SERVER_URL" =~ ^https://[^[:space:]]+$ ]]; then
+        echo "[install-autostart] ERROR: --server-url wajib menggunakan skema https:// saat --secure-connection 1 (diterima: ${SERVER_URL})" >&2
+        exit 1
+      fi
+    else
+      if [[ ! "$SERVER_URL" =~ ^https?://[^[:space:]]+$ ]]; then
+        echo "[install-autostart] ERROR: --server-url wajib mencantumkan skema http:// atau https:// (diterima: ${SERVER_URL})" >&2
+        exit 1
+      fi
     fi
   fi
   if [[ -n "$CA_FINGERPRINT" ]]; then
@@ -94,6 +107,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --harden)
       ENABLE_HARDEN=1
+      shift
+      ;;
+    --secure-connection)
+      SECURE_CONNECTION="${2:-}"
+      shift 2
+      ;;
+    --secure-connection=*)
+      SECURE_CONNECTION="${1#--secure-connection=}"
       shift
       ;;
     --overlay)
@@ -160,6 +181,15 @@ fi
 log "5. Menyiapkan berkas konfigurasi ${ENV_FILE}..."
 if [[ ! -f "$ENV_FILE" ]]; then
   run_cmd install -m 0640 -o root -g "$SIGNAGE_USER" "${SCRIPT_DIR}/node.env.example" "$ENV_FILE"
+fi
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  printf '[DRY-RUN] Set SECURE_CONNECTION=%s di %s\n' "$SECURE_CONNECTION" "$ENV_FILE"
+else
+  if grep -q '^SECURE_CONNECTION=' "$ENV_FILE"; then
+    sed -i "s|^SECURE_CONNECTION=.*|SECURE_CONNECTION=${SECURE_CONNECTION}|" "$ENV_FILE"
+  else
+    printf 'SECURE_CONNECTION=%s\n' "$SECURE_CONNECTION" >> "$ENV_FILE"
+  fi
 fi
 if [[ -n "$SERVER_URL" ]]; then
   if [[ "$DRY_RUN" -eq 1 ]]; then

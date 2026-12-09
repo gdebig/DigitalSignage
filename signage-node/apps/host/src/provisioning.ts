@@ -173,9 +173,11 @@ export async function loadProvisioningConfig(
   options: LoadProvisioningOptions
 ): Promise<HostProvisioningConfig> {
   const env = options.env ?? process.env;
+  const secureEnvRaw = String(env.SECURE_CONNECTION ?? '0').trim().toLowerCase();
+  const requireSecure = secureEnvRaw === '1' || secureEnvRaw === 'true';
   const allowInsecure =
     options.allowInsecure ??
-    (env.NODE_ENV !== 'production' && env.SIGNAGE_ALLOW_INSECURE === '1');
+    (!requireSecure || (env.NODE_ENV !== 'production' && env.SIGNAGE_ALLOW_INSECURE === '1'));
 
   let rawData: RawProvisioningFile | null = null;
   let source: ProvisioningSource = 'none';

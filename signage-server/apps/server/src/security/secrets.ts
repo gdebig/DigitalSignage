@@ -104,12 +104,16 @@ export function validateProductionSecrets(config: Config): void {
     );
   }
 
-  // 3. ROOT_CA_FINGERPRINT: SHA-256 64 hex valid, bukan penanda-tempat
+  // 3. ROOT_CA_FINGERPRINT:
+  //    - Jika SECURE_CONNECTION=1: wajib SHA-256 64 hex valid, bukan penanda-tempat.
+  //    - Jika SECURE_CONNECTION=0 (default LAN HTTP): boleh kosong, namun bila diisi tetap wajib valid & bukan penanda-tempat.
   const caFp = (config.ROOT_CA_FINGERPRINT || '').trim().toLowerCase();
-  if (!SHA256_HEX_REGEX.test(caFp) || PLACEHOLDER_CA_FINGERPRINTS.has(caFp)) {
-    errors.push(
-      'ROOT_CA_FINGERPRINT wajib berupa sidik jari SHA-256 (64 karakter hex) CA nyata dan bukan penanda-tempat'
-    );
+  if (config.SECURE_CONNECTION || caFp.length > 0) {
+    if (!SHA256_HEX_REGEX.test(caFp) || PLACEHOLDER_CA_FINGERPRINTS.has(caFp)) {
+      errors.push(
+        'ROOT_CA_FINGERPRINT wajib berupa sidik jari SHA-256 (64 karakter hex) CA nyata dan bukan penanda-tempat'
+      );
+    }
   }
 
   // 4. DATABASE_URL (S1-6): bila diatur di produksi, tolak sandi bawaan/placeholder

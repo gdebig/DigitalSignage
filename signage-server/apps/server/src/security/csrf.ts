@@ -13,11 +13,13 @@ export function isUnsafeHttpMethod(method: string): boolean {
 }
 
 /**
- * Mode HTTP lokal untuk pengembangan saja (SV-06).
- * Di produksi (`NODE_ENV=production`) dan pengujian (`test`), cookie WAJIB memakai `__Host-session` dengan atribut `Secure`.
+ * Mode HTTP lokal untuk pengembangan atau LAN HTTP (`SECURE_CONNECTION=0` + opt-in `ALLOW_INSECURE_DEV_COOKIE=true`).
+ * Di mode aman (`SECURE_CONNECTION=1`) dan pengujian (`test`), cookie WAJIB memakai `__Host-session` dengan atribut `Secure`.
  */
 export function isInsecureDevCookieEnabled(config: Config): boolean {
-  return config.NODE_ENV === 'development' && config.ALLOW_INSECURE_DEV_COOKIE === true;
+  if (config.NODE_ENV === 'test') return false;
+  if (config.ALLOW_INSECURE_DEV_COOKIE !== true) return false;
+  return config.NODE_ENV === 'development' || config.SECURE_CONNECTION === false;
 }
 
 export function getSessionCookieName(config: Config): string {

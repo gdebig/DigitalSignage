@@ -34,3 +34,10 @@ Setup/pergantian server/keluar kiosk pada node `PAIRED` wajib PIN dengan penghit
 
 ## DEC-011: Updater nonaktif sampai verifikasi minisign tersedia — DISETUJUI
 Lihat ND-17; diaktifkan setelah SK2-1/SN2-1.
+
+## DEC-012: Mode LAN HTTP bawaan (`SECURE_CONNECTION=0`) — DISETUJUI 2026-12-09
+- **Konteks**: Pada instalasi jaringan LAN lokal terisolasi, operator sering menjalankan komunikasi `signage-node` ↔ `signage-server` melalui `http://` biasa tanpa mendirikan PKI/HTTPS terlebih dahulu.
+- **Keputusan**: Variabel `SECURE_CONNECTION` dibuat **`0` secara bawaan** pada `signage-node` dan `signage-server`:
+  - Saat `SECURE_CONNECTION=0`: skema `http://` diizinkan pada setup UI, gateway host (`apps/host/src/net.ts`), provisioning (`signage-node.json` / `node.env`), dan `install-autostart.sh`, dengan `CA_FINGERPRINT` bersifat opsional (boleh dikosongkan). Tanda tangan kriptografis pesan (`X-Sig-Ver: 2`, manifest & perintah ES256) tetap aktif penuh.
+  - Apabila URL menggunakan `https://` (atau `SECURE_CONNECTION=1` diaktifkan): `CA_FINGERPRINT` (SHA-256 64 karakter hex) **tetap wajib** dan verifikasi rantai TLS + SAN (`verifyPinnedTlsChain`) berjalan fail-closed.
+- **Konsekuensi**: Kemudahan pemasangan cepat di LAN lokal; peningkatan ke TLS 1.3 + CA pinning penuh cukup mengubah `SECURE_CONNECTION=1` dan mengisi `CA_FINGERPRINT`.

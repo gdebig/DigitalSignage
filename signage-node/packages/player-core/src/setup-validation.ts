@@ -14,11 +14,20 @@ export type SetupValidationErrorCode =
 
 export interface SetupValidationOptions {
   /**
+   * DEC-008: Mode koneksi aman node <-> server (`SECURE_CONNECTION=1`).
+   * Default `false` (`0`) untuk jaringan LAN lokal (mengizinkan `http://` dengan `ca_fingerprint` opsional,
+   * sambil tetap mewajibkan `ca_fingerprint` penuh bila URL memakai `https://`).
+   * Jika `true` (`1`), hanya `https://` + `ca_fingerprint` valid yang diterima (ND-04).
+   */
+  secureConnection?: boolean;
+  /**
    * Hanya boleh true pada build pengembangan (`isDevBuild === true`) saat `SIGNAGE_ALLOW_INSECURE=1`.
-   * Diabaikan sepenuhnya jika `isDevBuild !== true` (fail-closed — ND-04 / SN0-2).
+   * Diabaikan sepenuhnya jika `isDevBuild !== true` ketika `secureConnection === true`.
    */
   allowInsecure?: boolean;
   isDevBuild?: boolean;
+  /** Internal: protokol URL hasil parsing agar validasi CA fingerprint tahu apakah `http:` atau `https:`. */
+  urlProtocol?: 'http:' | 'https:';
 }
 
 export interface SetupInput {
@@ -56,6 +65,10 @@ export function isInsecureDevAllowed(opts?: SetupValidationOptions): boolean {
   return opts?.isDevBuild === true && opts?.allowInsecure === true;
 }
 
+export function isSecureConnectionRequired(opts?: SetupValidationOptions): boolean {
+  return opts?.secureConnection === true;
+}
+
 export function normalizeCaFingerprint(raw: string): string {
   return String(raw || '')
     .trim()
@@ -77,12 +90,14 @@ export function validateServerUrl(
     };
   }
 
-  // ND-04 / NF-03: Skema wajib eksplisit; JANGAN pernah fallback menambahkan `http://`
+  // ND-04 / DEC-008: Skema wajib eksplisit (http:// atau https://); JANGAN pernah fallback diam-diam
   if (!EXPLICIT_SCHEME_REGEX.test(trimmed)) {
     return {
       ok: false,
       code: 'missing_scheme',
-      error: 'URL server wajib mencantumkan skema https:// (tanpa fallback http://).'
+      error: isSecureConnectionRequired(opts)
+        ? 'URL server wajib mencantumkan skema https:// (tanpa fallback http://).'
+        : 'URL server wajib mencantumkan skema eksplisit (http:// atau https://).'
     };
   }
 
@@ -99,20 +114,22 @@ export function validateServerUrl(
 
   const protocol = parsed.protocol.toLowerCase();
   const insecureDev = isInsecureDevAllowed(opts);
+  const requireSecure = isSecureConnectionRequired(opts);
 
   if (protocol === 'http:') {
-    if (!insecureDev) {
+    if (requireSecure && !insecureDev) {
       return {
         ok: false,
         code: 'insecure_scheme',
-        error: 'Skema http:// ditolak. Gunakan https:// (http:// hanya diizinkan pada build dev dengan SIGNAGE_ALLOW_INSECURE=1).'
+        error:
+          'Skema http:// ditolak karena SECURE_CONNECTION=1 aktif. Gunakan https:// (atau setel SECURE_CONNECTION=0 untuk LAN HTTP).'
       };
     }
   } else if (protocol !== 'https:') {
     return {
       ok: false,
       code: 'insecure_scheme',
-      error: `Skema ${protocol} ditolak. Hanya https:// yang diizinkan.`
+      error: `Skema ${protocol} ditolak. Hanya ${requireSecure ? 'https://' : 'http:// atau https://'} yang diizinkan.`
     };
   }
 
@@ -146,10 +163,13 @@ export function validateCaFingerprint(
     if (isInsecureDevAllowed(opts)) {
       return { ok: true, normalizedFp: '' };
     }
+    if (opts?.urlProtocol === 'http:' && !isSecureConnectionRequired(opts)) {
+      return { ok: true, normalizedFp: '' };
+    }
     return {
       ok: false,
       code: 'missing_ca_fingerprint',
-      error: 'Sidik jari Root CA (SHA-256 64 karakter hex) wajib diisi untuk verifikasi TLS (ND-04).'
+      error: 'Sidik jari Root CA (SHA-256 64 karakter hex) wajib diisi untuk koneksi HTTPS (ND-04).'
     };
   }
 
@@ -181,7 +201,8 @@ export function validateSetupInput(
     return { ok: false, code: urlRes.code, error: urlRes.error };
   }
 
-  const fpRes = validateCaFingerprint(input.caFingerprint, opts);
+  const urlProtocol = new URL(urlRes.normalizedUrl).protocol.toLowerCase() as 'http:' | 'https:';
+  const fpRes = validateCaFingerprint(input.caFingerprint, { ...opts, urlProtocol });
   if (!fpRes.ok || fpRes.normalizedFp === undefined) {
     return { ok: false, code: fpRes.code, error: fpRes.error };
   }

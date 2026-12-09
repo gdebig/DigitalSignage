@@ -121,9 +121,10 @@ describe('N0-5 — Linux Deploy Artifacts (deploy/linux/)', () => {
     expect(stripped).not.toMatch(/https?:\/\//i);
   });
 
-  it('provides node.env.example matching Lampiran C with loopback player URL', () => {
+  it('provides node.env.example matching Lampiran C with loopback player URL and default SECURE_CONNECTION=0', () => {
     const env = readFileSync(ENV_EXAMPLE, 'utf8');
-    expect(env).toContain('SERVER_URL=https://');
+    expect(env).toContain('SECURE_CONNECTION=0');
+    expect(env).toMatch(/SERVER_URL=https?:\/\//);
     expect(env).toContain('CA_FINGERPRINT=');
     expect(env).toContain('SIGNAGE_STATE_DIR=/var/lib/signage');
     expect(env).toContain('SIGNAGE_PLAYER_URL=http://127.0.0.1:5174/');
@@ -171,10 +172,19 @@ describe('N0-5 — Linux Deploy Artifacts (deploy/linux/)', () => {
     expect(enableIdx).toBeGreaterThan(dataPartIdx);
     expect(overlayIdx).toBeGreaterThan(enableIdx);
 
-    // Reject insecure http:// server URL
+    // Default SECURE_CONNECTION=0 accepts LAN http:// URL
+    const lanHttpRes = spawnSync(
+      'bash',
+      [INSTALL_SCRIPT, '--dry-run', '--server-url', 'http://192.168.1.10:3000'],
+      { encoding: 'utf8' }
+    );
+    expect(lanHttpRes.status, lanHttpRes.stderr).toBe(0);
+    expect(lanHttpRes.stdout).toContain('SECURE_CONNECTION=0');
+
+    // Reject insecure http:// server URL when --secure-connection 1 is enabled
     const badUrlRes = spawnSync(
       'bash',
-      [INSTALL_SCRIPT, '--dry-run', '--server-url', 'http://192.168.1.10'],
+      [INSTALL_SCRIPT, '--dry-run', '--secure-connection', '1', '--server-url', 'http://192.168.1.10'],
       { encoding: 'utf8' }
     );
     expect(badUrlRes.status).not.toBe(0);

@@ -31,18 +31,19 @@ function getDefaultFetch(): typeof fetch {
   return globalThis.fetch.bind(globalThis);
 }
 
-export function readHostShellMeta(): { isHost: boolean; hostToken: string } {
+export function readHostShellMeta(): { isHost: boolean; hostToken: string; secureConnection: boolean } {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return { isHost: false, hostToken: '' };
+    return { isHost: false, hostToken: '', secureConnection: false };
   }
   const winFlag = (window as any).__SIGNAGE_SHELL__ === 'host';
   const shellMeta = document.querySelector('meta[name="signage-shell"]')?.getAttribute('content') || '';
   const tokenMeta = document.querySelector('meta[name="signage-host-token"]')?.getAttribute('content') || '';
+  const secMeta = document.querySelector('meta[name="signage-secure-connection"]')?.getAttribute('content') || '0';
   const isHost = winFlag || shellMeta === 'host';
   if (isHost) {
     (window as any).__SIGNAGE_SHELL__ = 'host';
   }
-  return { isHost, hostToken: tokenMeta };
+  return { isHost, hostToken: tokenMeta, secureConnection: secMeta === '1' };
 }
 
 /**
@@ -50,7 +51,7 @@ export function readHostShellMeta(): { isHost: boolean; hostToken: string } {
  */
 export async function detectHostShell(
   options: { baseUrl?: string; fetchFn?: typeof fetch } = {}
-): Promise<{ isHost: boolean; hostToken: string }> {
+): Promise<{ isHost: boolean; hostToken: string; secureConnection: boolean }> {
   const meta = readHostShellMeta();
   if (meta.isHost) {
     return meta;
@@ -66,13 +67,13 @@ export async function detectHostShell(
         if (typeof window !== 'undefined') {
           (window as any).__SIGNAGE_SHELL__ = 'host';
         }
-        return { isHost: true, hostToken: meta.hostToken };
+        return { isHost: true, hostToken: meta.hostToken, secureConnection: body.secure_connection === true };
       }
     }
   } catch {
     // bukan mode host
   }
-  return { isHost: false, hostToken: '' };
+  return { isHost: false, hostToken: '', secureConnection: false };
 }
 
 function buildHostHeaders(hostToken: string, contentType?: string): Record<string, string> {

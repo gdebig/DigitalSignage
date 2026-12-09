@@ -242,17 +242,31 @@ describe('SN0-2: HTTPS-Only Server URL & Mandatory CA Fingerprint Validation (NF
     expect(c3.ok).toBe(false);
     expect(c3.code).toBe('missing_scheme');
 
-    // Case 4: Plain http:// in production/default -> rejected
-    const c4 = validateSetupInput({
+    // Case 4: Plain http:// in default LAN mode (SECURE_CONNECTION=0) -> ALLOWED (CA fingerprint optional)
+    const c4Default = validateSetupInput({
       serverUrl: 'http://signage.internal:3000',
-      caFingerprint: VALID_CA_FP,
+      caFingerprint: '',
       nodeName: 'Lobby-01',
       pin: '654321'
     });
+    expect(c4Default.ok).toBe(true);
+    expect(c4Default.value?.serverUrl).toBe('http://signage.internal:3000');
+    expect(c4Default.value?.caFingerprint).toBe('');
+
+    // Case 4b: Plain http:// when SECURE_CONNECTION=1 -> rejected
+    const c4 = validateSetupInput(
+      {
+        serverUrl: 'http://signage.internal:3000',
+        caFingerprint: VALID_CA_FP,
+        nodeName: 'Lobby-01',
+        pin: '654321'
+      },
+      { secureConnection: true }
+    );
     expect(c4.ok).toBe(false);
     expect(c4.code).toBe('insecure_scheme');
 
-    // Case 5: Plain http:// with SIGNAGE_ALLOW_INSECURE=1 in NON-dev (production) build -> STILL REJECTED (fail-closed!)
+    // Case 5: Plain http:// with SIGNAGE_ALLOW_INSECURE=1 in NON-dev (production) build when SECURE_CONNECTION=1 -> STILL REJECTED (fail-closed!)
     const c5 = validateSetupInput(
       {
         serverUrl: 'http://192.168.1.50:3000',
@@ -260,7 +274,7 @@ describe('SN0-2: HTTPS-Only Server URL & Mandatory CA Fingerprint Validation (NF
         nodeName: 'Lobby-01',
         pin: '654321'
       },
-      { isDevBuild: false, allowInsecure: true }
+      { secureConnection: true, isDevBuild: false, allowInsecure: true }
     );
     expect(c5.ok).toBe(false);
     expect(c5.code).toBe('insecure_scheme');

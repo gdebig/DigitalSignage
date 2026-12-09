@@ -62,6 +62,8 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [fallbackRoutePlugin()],
     define: {
+      // DEC-008: Default SECURE_CONNECTION=0 (izinkan HTTP di LAN; setel SECURE_CONNECTION=1 untuk wajib HTTPS + CA pin)
+      __SIGNAGE_SECURE_CONNECTION__: JSON.stringify(process.env.SECURE_CONNECTION === '1' ? '1' : '0'),
       // SN0-2 / ND-04: SIGNAGE_ALLOW_INSECURE hanya diteruskan pada mode development; produksi selalu kosong
       __SIGNAGE_ALLOW_INSECURE__: JSON.stringify(
         mode === 'development' && process.env.SIGNAGE_ALLOW_INSECURE === '1' ? '1' : ''

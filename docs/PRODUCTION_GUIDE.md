@@ -26,7 +26,7 @@ Di dalam setiap perangkat signage-node:
 
 **Prinsip penting produksi:**
 - **Node outbound-only**: `signage-node` tidak membuka port ke LAN; `apps/host` hanya mengikat `127.0.0.1:5174`.
-- **TLS 1.3 + Pinning Root CA**: semua komunikasi node ke server wajib `https://` dengan verifikasi rantai CA (`CA_FINGERPRINT`) dan SAN.
+- **Mode Koneksi Fleksibel (`SECURE_CONNECTION=0` bawaan untuk LAN)**: secara bawaan koneksi `signage-node` ↔ `signage-server` mengizinkan **`http://`** biasa di LAN (dengan `CA_FINGERPRINT` opsional), sementara seluruh autentikasi & integritas konten tetap dilindungi tanda tangan kriptografis **ECDSA P-256 (`X-Sig-Ver: 2`)** dan manifest/perintah **ES256**. Untuk mengaktifkan mode ketat **HTTPS TLS 1.3 + Pinning Root CA**, cukup setel `SECURE_CONNECTION=1` dan isi `CA_FINGERPRINT` (lihat Bagian 5.5).
 - **Tahan offline & mati listrik**: seluruh media diunduh ke host dengan verifikasi SHA-256 dan tetap tayang saat server mati.
 - **Jangan salin `_unused_archive/` ke produksi**: cukup salin `signage-server/` ke mesin server dan `signage-node/` ke perangkat layar.
 
@@ -230,13 +230,25 @@ sudo chown -R root:root /opt/signage/signage-node
 ### Langkah 3 — Pasang Layanan, Autostart Kiosk & Hardening OS
 Gunakan skrip idempoten `deploy/linux/install-autostart.sh`. Selalu uji dulu dengan `--dry-run`.
 
+> **Pilihan Mode Koneksi (`SECURE_CONNECTION`):**
+> - **Default LAN HTTP (`SECURE_CONNECTION=0`)**: cukup berikan `--server-url "http://<SERVER_IP>:3000"` tanpa `--ca-fingerprint`.
+> - **Mode Ketat HTTPS + CA Pinning (`SECURE_CONNECTION=1`)**: tambahkan `--secure-connection 1 --server-url "https://<SERVER_IP>" --ca-fingerprint "<64_HEX_ROOT_CA_FINGERPRINT>"`.
+
 #### Untuk **Profil B (Mini PC x86_64 SSD/NVMe)**:
 ```bash
 cd /opt/signage/signage-node/deploy/linux
+
+# Opsi 1 (Default LAN HTTP — SECURE_CONNECTION=0):
 sudo ./install-autostart.sh \
   --harden \
-  --server-url "https://<SERVER_IP>" \
-  --ca-fingerprint "<64_HEX_ROOT_CA_FINGERPRINT>"
+  --server-url "http://<SERVER_IP>:3000"
+
+# Opsi 2 (HTTPS + Pinning Root CA — SECURE_CONNECTION=1):
+# sudo ./install-autostart.sh \
+#   --harden \
+#   --secure-connection 1 \
+#   --server-url "https://<SERVER_IP>" \
+#   --ca-fingerprint "<64_HEX_ROOT_CA_FINGERPRINT>"
 ```
 Tambahan wajib Profil B di BIOS/UEFI:
 1. Pasang kata sandi BIOS/UEFI.
@@ -249,10 +261,10 @@ Tambahan wajib Profil B di BIOS/UEFI:
 ```bash
 cd /opt/signage/signage-node/deploy/linux
 # Tahap 1: Pasang layanan, hardening, dan partisi data persisten (tanpa --overlay dulu)
+# (Tambahkan --secure-connection 1 dan --ca-fingerprint <64_HEX> bila memakai https://)
 sudo ./install-autostart.sh \
   --harden \
-  --server-url "https://<SERVER_IP>" \
-  --ca-fingerprint "<64_HEX_ROOT_CA_FINGERPRINT>" \
+  --server-url "http://<SERVER_IP>:3000" \
   --data-partition /dev/mmcblk0p3
 
 # Reboot, lakukan pairing layar & pastikan konten tayang normal!
@@ -268,14 +280,97 @@ Untuk memasang banyak layar tanpa mengetik di keyboard, buat enrollment token di
 
 ```json
 {
-  "server_urls": ["https://192.168.1.10"],
-  "ca_fingerprint": "<64_HEX_ROOT_CA_FINGERPRINT>",
-  "node_name": "Lobby-Utama-01",
+  "server_urls": ["http://192.168.1.10:3000"],
+  "ca_fingerprint": "",
   "enrollment_token": "<TOKEN_ENROLLMENT_DARI_CMS>",
-  "pin": "847291"
+  "node_name_prefix": "Lobby"
 }
 ```
+*(Jika menggunakan `https://192.168.1.10`, isi `"ca_fingerprint"` dengan 64 karakter hex SHA-256 Root CA dari Bagian 5.5.)*
 Saat pertama menyala, `apps/host` akan membaca konfigurasi ini, mendaftar ke server otomatis, dan menampilkan kode pairing + QR + sidik jari 4 karakter Base32.
+
+### 5.5 Panduan Mendapatkan Sidik Jari Root CA (`CA_FINGERPRINT`) untuk `signage-node`
+
+Sidik jari Root CA adalah **hash SHA-256 (tepat 64 karakter heksadesimal huruf kecil tanpa titik dua)** dari sertifikat **Root CA** (bukan sertifikat leaf/domain) yang menandatangani sertifikat HTTPS server Anda. Sidik jari ini hanya diperlukan jika `signage-node` terhubung ke `signage-server` melalui **`https://`** (atau saat `SECURE_CONNECTION=1`); untuk **`http://`** di LAN (`SECURE_CONNECTION=0`), kolom ini boleh dikosongkan.
+
+Pilih salah satu metode berikut sesuai cara Anda memasang HTTPS pada `signage-server`:
+
+#### Metode 1 — Skrip Otomatis Bawaan `signage-server` (Paling Mudah untuk Caddy)
+Jalankan di mesin `signage-server` (mendukung Docker Compose maupun Caddy bare-metal):
+```bash
+cd /opt/signage-server/deploy
+
+# Cetak tepat 64 karakter hex siap salin:
+sudo ./show-ca-fingerprint.sh --raw
+
+# Sekaligus tulis otomatis ke berkas .env server:
+sudo ./show-ca-fingerprint.sh --write-env /opt/signage-server/deploy/.env
+```
+
+#### Metode 2 — Manual dari Kontainer Docker Compose Caddy (`proxy`)
+Jika Caddy berjalan via `deploy/compose.yaml`:
+```bash
+docker compose -f /opt/signage-server/deploy/compose.yaml exec -T proxy \
+  openssl x509 -noout -fingerprint -sha256 -in /data/caddy/pki/authorities/local/root.crt \
+  | sed 's/^.*=//' | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]'
+```
+
+#### Metode 3 — Manual dari Caddy Bare-Metal (systemd)
+```bash
+sudo openssl x509 -noout -fingerprint -sha256 \
+  -in /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt \
+  | sed 's/^.*=//' | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]'
+```
+
+#### Metode 4 — Dari Berkas Sertifikat Root CA / Self-Signed Sendiri (OpenSSL / Enterprise CA / Nginx)
+Jika Anda menggunakan CA internal perusahaan (`.crt` / `.pem`) atau sertifikat self-signed sendiri:
+```bash
+# Bisa pakai skrip bawaan:
+/opt/signage-server/deploy/show-ca-fingerprint.sh --cert /path/ke/root-ca.crt --raw
+
+# Atau langsung dengan openssl:
+openssl x509 -noout -fingerprint -sha256 -in /path/ke/root-ca.crt \
+  | sed 's/^.*=//' | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]'
+```
+> **Penting:** Pastikan berkas yang di-hash adalah **Root CA** (sertifikat paling atas yang *self-signed*, `Issuer == Subject`), **bukan** sertifikat leaf server, karena `verifyPinnedTlsChain()` memverifikasi rantai `leaf → intermediate → root` lalu mencocokkan SHA-256 sertifikat root-nya. (Jika sertifikat server adalah *self-signed* tunggal tanpa CA terpisah, maka sertifikat tersebut sekaligus menjadi Root CA-nya.)
+
+#### Metode 5 — Mengambil Langsung dari Server HTTPS yang Sedang Berjalan (dari Jaringan Admin)
+Jika Anda tidak sedang login ke mesin server, ambil seluruh rantai sertifikat yang dikirim server lalu hitung SHA-256 sertifikat terakhir (Root CA):
+```bash
+# 1. Unduh seluruh rantai sertifikat dari port 443 server:
+openssl s_client -showcerts -connect <SERVER_IP>:443 -servername <HOST_ATAU_IP> </dev/null 2>/dev/null \
+  | awk '/BEGIN CERTIFICATE/{i++; f=sprintf("/tmp/chain-%02d.crt", i)} f{print > f} /END CERTIFICATE/{close(f); f=""}'
+
+# 2. Lihat sertifikat terakhir (Root CA) & hitung SHA-256 64-hex:
+LAST_CERT="$(ls /tmp/chain-*.crt | sort | tail -n 1)"
+openssl x509 -noout -subject -issuer -in "$LAST_CERT"
+openssl x509 -noout -fingerprint -sha256 -in "$LAST_CERT" \
+  | sed 's/^.*=//' | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]'
+rm -f /tmp/chain-*.crt
+```
+*(Untuk Let's Encrypt / ACME publik, Root CA adalah `ISRG Root X1` — pastikan Anda mengecek `subject` & `issuer` bernilai sama.)*
+
+#### Cara Memasukkan `CA_FINGERPRINT` ke `signage-node`
+Setelah memperoleh 64 karakter hex (contoh format valid: `a3f1...9c04`, tepat 64 karakter `[0-9a-f]`; catatan: UI setup juga menerima format bertitik dua `A3:F1:...` atau awalan `sha256:` dan akan menormalisasinya otomatis):
+1. **Via Installer CLI:**
+   ```bash
+   sudo ./install-autostart.sh --harden --secure-connection 1 \
+     --server-url "https://<SERVER_IP>" --ca-fingerprint "<64_HEX>"
+   ```
+2. **Via `/etc/signage/node.env`:**
+   ```ini
+   SECURE_CONNECTION=1
+   SERVER_URL=https://192.168.1.10
+   CA_FINGERPRINT=<64_HEX>
+   ```
+   Lalu jalankan `sudo systemctl restart signage-node`.
+3. **Via UI Setup Layar (`Ctrl+S`):** masukkan URL `https://...` dan tempel 64 karakter hex pada kolom **Sidik Jari Root CA**.
+4. **Via Zero-Touch `/etc/signage/signage-node.json`:** isi field `"ca_fingerprint": "<64_HEX>"`.
+
+#### Verifikasi Format Cepat
+```bash
+printf '%s' "<64_HEX>" | grep -Eq '^[0-9a-fA-F]{64}$' && echo "FORMAT VALID (64 HEX)" || echo "FORMAT TIDAK VALID"
+```
 
 ### Langkah 5 — Verifikasi Keamanan & Kesehatan Node
 ```bash

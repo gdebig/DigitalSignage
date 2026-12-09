@@ -154,12 +154,13 @@ describe('N1-8 Provisioning & first boot', () => {
     expect(cfg.node_name_prefix).toBe('LobbyScreen');
     expect(cfg.suggested_node_name.startsWith('LobbyScreen-')).toBe(true);
 
-    // 3. Ekspos lewat host GET /__provisioning (dilindungi ND-10)
+    // 3. Ekspos lewat host GET /__provisioning (dilindungi ND-10; mode secureConnection: true menolak http://)
     const host = createHostServer({
       host: '127.0.0.1',
       port: 0,
       stateDir,
       bootConfigPath: bootFile,
+      secureConnection: true,
       mdnsDiscoverer: async () => ['https://mdns-found.local:8443']
     });
     hosts.push(host);

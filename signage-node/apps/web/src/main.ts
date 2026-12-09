@@ -34,6 +34,7 @@ import { installKioskEscapeGuard } from './kiosk-guard.ts';
 installKioskEscapeGuard(document);
 
 declare const __SIGNAGE_ALLOW_INSECURE__: string | undefined;
+declare const __SIGNAGE_SECURE_CONNECTION__: string | undefined;
 
 // Filter noisy unhandled promise rejections from third-party browser extensions
 window.addEventListener('unhandledrejection', (event) => {
@@ -464,33 +465,49 @@ async function bootstrap() {
       fpBox.className = 'fp-box';
       card.appendChild(fpBox);
 
-      const urlLabel = createTextEl('label', 'URL Server CMS (wajib https://)', {
-        display: 'block',
-        textAlign: 'left',
-        fontSize: '0.85rem',
-        color: '#94a3b8',
-        marginBottom: '0.35rem'
-      });
+      const isSecureMode = hostShell.isHost
+        ? hostShell.secureConnection
+        : typeof __SIGNAGE_SECURE_CONNECTION__ !== 'undefined' && __SIGNAGE_SECURE_CONNECTION__ === '1';
+
+      const urlLabel = createTextEl(
+        'label',
+        isSecureMode ? 'URL Server CMS (wajib https://)' : 'URL Server CMS (http:// untuk LAN atau https://)',
+        {
+          display: 'block',
+          textAlign: 'left',
+          fontSize: '0.85rem',
+          color: '#94a3b8',
+          marginBottom: '0.35rem'
+        }
+      );
       card.appendChild(urlLabel);
       const urlInput = document.createElement('input');
       urlInput.type = 'text';
       urlInput.id = 'setup-server-url';
-      urlInput.placeholder = 'https://signage.local';
+      urlInput.placeholder = isSecureMode ? 'https://signage.local' : 'http://192.168.1.10:3000 atau https://signage.local';
       urlInput.value = savedConfig?.serverUrl || '';
       card.appendChild(urlInput);
 
-      const caFpLabel = createTextEl('label', 'Sidik Jari Root CA (SHA-256, 64 hex — wajib)', {
-        display: 'block',
-        textAlign: 'left',
-        fontSize: '0.85rem',
-        color: '#94a3b8',
-        marginBottom: '0.35rem'
-      });
+      const caFpLabel = createTextEl(
+        'label',
+        isSecureMode
+          ? 'Sidik Jari Root CA (SHA-256, 64 hex — wajib)'
+          : 'Sidik Jari Root CA (opsional untuk http://, wajib untuk https://)',
+        {
+          display: 'block',
+          textAlign: 'left',
+          fontSize: '0.85rem',
+          color: '#94a3b8',
+          marginBottom: '0.35rem'
+        }
+      );
       card.appendChild(caFpLabel);
       const caFpInput = document.createElement('input');
       caFpInput.type = 'text';
       caFpInput.id = 'setup-ca-fingerprint';
-      caFpInput.placeholder = '64 karakter hex SHA-256 Root CA';
+      caFpInput.placeholder = isSecureMode
+        ? '64 karakter hex SHA-256 Root CA'
+        : 'Kosongkan jika http://, atau isi 64 hex SHA-256 jika https://';
       caFpInput.value = savedConfig?.caFingerprint || '';
       card.appendChild(caFpInput);
 
@@ -572,7 +589,7 @@ async function bootstrap() {
         const allowInsecure =
           typeof __SIGNAGE_ALLOW_INSECURE__ !== 'undefined' && __SIGNAGE_ALLOW_INSECURE__ === '1';
 
-        // SN0-2 / ND-04: validasi ketat https:// dan ca_fingerprint (tanpa fallback http://)
+        // SN0-2 / DEC-008: default SECURE_CONNECTION=0 (http:// di LAN diizinkan, https:// tetap wajib CA pin)
         const validation = validateSetupInput(
           {
             serverUrl: urlInput.value,
@@ -580,7 +597,7 @@ async function bootstrap() {
             nodeName: nameInput.value,
             pin: pinInput.value
           },
-          { isDevBuild, allowInsecure }
+          { secureConnection: isSecureMode, isDevBuild, allowInsecure }
         );
 
         if (!validation.ok || !validation.value) {
