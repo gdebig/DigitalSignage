@@ -1,0 +1,11 @@
+[
+  {
+    "id": "0614448b6f8240320d14bd1bc8e46c846fd939fd2b850bdc74dfe0138fb04994",
+    "user_id": "usr-admin-01",
+    "csrf_token": "73d0567b924f5870e364b837d0c4b93da3c772f3ac7c644a",
+    "created_at": 1796873462420,
+    "last_activity_at": 1796873462420,
+    "idle_timeout_ms": 900000,
+    "expires_at": 1796902262420
+  }
+]
