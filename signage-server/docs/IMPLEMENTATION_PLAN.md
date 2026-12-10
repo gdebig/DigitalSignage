@@ -266,3 +266,35 @@ Kerjakan **berurutan**; **Fase K0 (keamanan kritis) lebih dulu**. Satu tugas = s
     1. Tulis uji `apps/server/test/alerts-reporting.test.ts` lebih dulu (TDD Red): (a) `GET/PUT /api/v1/alerts/rules` (Admin only; menolak `offline_minutes <= 0` dengan `400`, menyimpan aturan atomik di `alert-rules.json`); (b) `GET /api/v1/alerts` mengevaluasi seluruh 4 kelas peringatan: layar offline > `offline_minutes`, `disk_low` (event / `free_bytes` rendah), `watchdog_restart`, dan `update_rollback`, serta mengembalikan ringkasan pelaporan armada (`summary`); (c) menonaktifkan aturan tertentu lewat `PUT /api/v1/alerts/rules` mematikan peringatan kelas tersebut.
     2. Buat `apps/server/src/ops/alerts.ts` (`AlertingService`: persistensi aturan atomik `0600` + `evaluateAlerts()` + ringkasan pelaporan), daftarkan rute `GET /api/v1/alerts` (`session:user`, filter grup izin), `GET /api/v1/alerts/rules` (`session:admin`), dan `PUT /api/v1/alerts/rules` (`session:admin`) di `src/security/route-access.ts` & `src/app.ts`.
     3. Jalankan `build` (verifikasi `ROUTE_ACCESS`), `lint`, `typecheck`, `test`, `test:contract`, `test:security`, `test:fault` di `signage-server` (dan verifikasi akhir `signage-node` + parity protokol lintas-repo), tandai `[x]`, dan commit `S2-5`.
+
+---
+
+## Catatan Operasional & Perbaikan Pasca-Implementasi (Acuan Instalasi Mesin Produksi)
+
+Bagian ini merangkum temuan nyata saat instalasi `signage-server` pada mesin produksi terpisah beserta perbaikan yang telah diterapkan pada kode sumber agar menjadi acuan standar untuk deployment berikutnya:
+
+1. **Mode Koneksi LAN HTTP Default (`DEC-012`, commit `98e442a`)**:
+   - `SECURE_CONNECTION` secara default bernilai `0` (`false`) untuk mendukung jaringan LAN lokal berbasis HTTP tanpa kewajiban sertifikat Root CA.
+   - Pada `NODE_ENV=production`:
+     - Jika `SECURE_CONNECTION=0`: `ROOT_CA_FINGERPRINT` **boleh dikosongkan** (`ROOT_CA_FINGERPRINT=`), tetapi bila diisi tetap divalidasi harus berupa 64 karakter hex SHA-256 nyata (bukan placeholder `e3b0c442...` atau `0000...`).
+     - Jika `SECURE_CONNECTION=1`: wajib HTTPS dan `ROOT_CA_FINGERPRINT` wajib 64 karakter hex SHA-256 Root CA (`openssl x509 -in root.crt -noout -fingerprint -sha256 | sed 's/^.*=//; s/://g' | tr '[:upper:]' '[:lower:]'` atau `./deploy/show-ca-fingerprint.sh --raw`).
+   - Untuk akses CMS lewat `http://<IP_LAN>:<PORT>` (non-localhost HTTP) dengan `SECURE_CONNECTION=0`, aktifkan `ALLOW_INSECURE_DEV_COOKIE=true` di `.env` agar browser menerima cookie sesi login (`apps/server/src/security/csrf.ts`).
+2. **Validasi Rahasia Produksi `[SV-14]` (`apps/server/src/security/secrets.ts`)**:
+   - Saat `NODE_ENV=production`, server fail-closed menolak boot jika:
+     - `COOKIE_SECRET` < 32 byte atau memakai nilai bawaan/placeholder → generate dengan `openssl rand -hex 32`.
+     - `ADMIN_INITIAL_PASSWORD` < 12 karakter, sama dengan username, atau sandi bawaan (`Admin123456!`) → gunakan sandi kuat kustom ≥ 12 karakter.
+     - `ROOT_CA_FINGERPRINT` masih terisi placeholder (kosongkan untuk `SECURE_CONNECTION=0`, atau isi SHA-256 Root CA asli untuk `SECURE_CONNECTION=1`).
+3. **Konfigurasi Port Kustom & Akses IP LAN (`HOST=0.0.0.0`, commit `632eed8`)**:
+   - Port dapat diubah melalui `PORT=<port>` di `.env` atau override terminal (`HOST=0.0.0.0 PORT=8000 npm start`).
+   - Skema internal `loadConfig()` tetap mempertahankan default `HOST=127.0.0.1` demi kepatuhan kontrol `SV-08` / `SEC-T08` (mode reverse proxy). Namun agar dashboard CMS dan API dapat diakses lewat IP LAN (bukan hanya `127.0.0.1`), file `.env` pada instalasi LAN bare-metal **wajib mengatur `HOST=0.0.0.0`** (atau IP LAN spesifik) serta membuka port TCP terkait pada firewall.
+   - Template `signage-server/.env.example` diperbarui dengan default bare-metal LAN (`HOST=0.0.0.0`, `SECURE_CONNECTION=0`, `ALLOW_INSECURE_DEV_COOKIE=true`, `ROOT_CA_FINGERPRINT=`), dan `apps/server/src/index.ts` menampilkan catatan panduan startup bila `HOST` masih `127.0.0.1` atau `ALLOW_INSECURE_DEV_COOKIE` belum aktif pada mode LAN HTTP.
+4. **Migrasi Enkripsi `signing-key.json` Saat Ganti `COOKIE_SECRET` / `SECRETS_KEY` (commit `fab7edf`)**:
+   - `KeyService` mengenkripsi kunci privat ES256 di `data/signing-key.json` menggunakan `SECRETS_KEY || COOKIE_SECRET` (AES-256-GCM + HKDF-SHA256).
+   - Bila server sebelumnya pernah dijalankan dengan kunci bawaan dev lalu `.env` diubah ke `COOKIE_SECRET`/`SECRETS_KEY` produksi baru, `apps/server/src/keys/service.ts` kini melakukan **migrasi re-encrypt otomatis satu kali** tanpa mengganti `kid`/public key.
+   - Mismatch antar kunci produksi kustom tetap **fail-closed** dengan pesan error eksplisit (recovery jika belum ada node ter-pairing: `rm -f data/signing-key.json` lalu restart). Disarankan mengatur `SECRETS_KEY` tetap dan tidak mengubahnya setelah produksi berjalan.
+5. **Konsistensi Pairing 8 Karakter & Perbaikan CAPTCHA Login (commits `4f88f47`, `0cfa187`)**:
+   - Panjang kode pairing distandardisasi 8 karakter (`PAIRING_CODE_LENGTH = 8`) secara konsisten di `signage-server`, CMS, `packages/protocol`, dan `signage-node`.
+   - Kanvas SVG CAPTCHA login diperbesar dari `160×50` menjadi `220×68` (`apps/server/src/auth/captcha.ts`) dengan container non-clipping (`flexShrink: 0`, klik-untuk-ganti) di `apps/cms/src/App.tsx`.
+6. **Prosedur Sinkronisasi Pembaruan via GitHub di Mesin Server**:
+   - Karena `.env`, `data/db.json`, `data/signing-key.json`, dan `data/media/*` diabaikan oleh `.gitignore`, pembaruan di mesin server dilakukan aman melalui:
+     `npm run stop` → `git pull origin main` (atau bila file runtime lokal seperti `nonces.json`/`sessions.json` bentrok: hapus file runtime tersebut lalu `git fetch origin && git reset --hard origin/main`) → `pnpm install --frozen-lockfile && pnpm build && pnpm start`.

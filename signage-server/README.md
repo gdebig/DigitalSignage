@@ -201,31 +201,48 @@ Server harus memiliki alamat IP lokal tetap (*Static IP* atau *DHCP Reservation*
 ---
 
 ### B. Menyiapkan File Konfigurasi `.env`
-Salin template konfigurasi:
+Salin template konfigurasi bare-metal:
 ```bash
-cp deploy/.env.example .env
+cp .env.example .env
+```
+Buat kunci acak kuat terlebih dahulu menggunakan OpenSSL:
+```bash
+openssl rand -hex 32   # untuk COOKIE_SECRET (dan opsional SECRETS_KEY)
 ```
 Buka file `.env` dan pastikan parameter berikut terkonfigurasi dengan benar:
 ```env
-# WAJIB: Atur HOST ke 0.0.0.0 agar server dapat diakses oleh komputer lain di jaringan LAN
+# WAJIB: Atur HOST ke 0.0.0.0 agar server dapat diakses dari IP LAN (gunakan 127.0.0.1 hanya di belakang reverse proxy lokal)
 HOST=0.0.0.0
 
-# Port layanan server (default: 3000)
+# Port layanan server (default: 3000; bisa diganti mis. 8000 / 8080)
 PORT=3000
 
-# Lingkungan produksi
+# Lingkungan produksi (mengaktifkan validasi rahasia SV-14)
 NODE_ENV=production
+
+# Mode keamanan node <-> server: 0 = LAN HTTP (default), 1 = wajib HTTPS + Root CA pinning
+SECURE_CONNECTION=0
+
+# Wajib true bila CMS diakses lewat http://<IP_LAN>:<PORT> tanpa HTTPS (hapus/set false bila pakai HTTPS)
+ALLOW_INSECURE_DEV_COOKIE=true
 
 # Folder penyimpanan aset video, gambar, dan database lokal
 STORAGE_DIR=./data
 
-# Kunci rahasia enkripsi sesi cookie admin (buat string acak min. 32 karakter)
-COOKIE_SECRET=gantidengankuncirahasiayangpanjangdanunik32karakter!
+# Kunci rahasia enkripsi sesi cookie admin (WAJIB acak >= 32 byte, bukan nilai bawaan/placeholder)
+COOKIE_SECRET=<tempel-hasil-openssl-rand-hex-32>
 
-# Kredensial default login Administrator CMS pertama kali
+# Opsional: kunci enkripsi tetap untuk signing-key.json & TOTP (jika kosong, memakai COOKIE_SECRET; jangan diubah setelah produksi berjalan)
+# SECRETS_KEY=<tempel-hasil-openssl-rand-hex-32>
+
+# Kosongkan saat SECURE_CONNECTION=0 (LAN HTTP); wajib 64-hex SHA-256 Root CA saat SECURE_CONNECTION=1
+ROOT_CA_FINGERPRINT=
+
+# Kredensial awal Administrator CMS (WAJIB >= 12 karakter, tidak sama dengan username, dan BUKAN Admin123456! saat NODE_ENV=production)
 ADMIN_INITIAL_USERNAME=admin
-ADMIN_INITIAL_PASSWORD=Admin123456!
+ADMIN_INITIAL_PASSWORD=<sandi-kuat-minimal-12-karakter>
 ```
+*(Untuk mengganti port sekali jalan tanpa mengedit `.env`, jalankan `HOST=0.0.0.0 PORT=8000 npm start` atau `HOST=0.0.0.0 PORT=8000 pnpm start`.)*
 
 ---
 
@@ -323,13 +340,13 @@ docker compose up -d
    http://<IP_LAN_SERVER>:3000/
    ```
    *(Contoh: `http://192.168.1.100:3000/`)*.
-2. Masuk menggunakan username `admin` dan password `Admin123456!`.
+2. Masuk menggunakan `ADMIN_INITIAL_USERNAME` dan `ADMIN_INITIAL_PASSWORD` yang diatur pada `.env`, serta selesaikan Captcha 5 karakter.
 3. Buka menu **"Kelompok & Layar"**:
    * Buat Kelompok Layar (contoh: *Layar Utama*, *Food Court*, *Lantai 2*).
    * Buat Playlist dan unggah video/gambar pada menu **"Media Library"**.
    * Tugaskan Playlist ke Kelompok Layar.
-4. Saat teknisi menyalakan `signage-node` di layar display, node akan menampilkan **Kode Pairing 6-Karakter** (misal: `K7X-99P`).
-5. Pada CMS di menu **"Kelompok & Layar"**, klik tombol **"Pasangkan Layar"**, masukkan kode 6-karakter tersebut, lalu pilih kelompok layar.
+4. Saat teknisi menyalakan `signage-node` di layar display, node akan menampilkan **Kode Pairing 8-Karakter** (misal: `K7X9-9P2M`).
+5. Pada CMS di menu **"Kelompok & Layar"**, klik tombol **"Pasangkan Layar"**, masukkan kode 8-karakter tersebut, lalu pilih kelompok layar.
 6. Server akan langsung mengotorisasi node, mendistribusikan playlist bertanda tangan digital ES256, dan node akan langsung memutar video secara otonom.
 
 ---
@@ -347,3 +364,34 @@ docker compose up -d
   # Windows PowerShell:
   Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*apps/server*" } | Stop-Process -Force
   ```
+
+---
+
+## 8. Troubleshooting & Sinkronisasi Instalasi di Mesin Baru
+
+| Gejala / Error | Penyebab | Solusi |
+| :--- | :--- | :--- |
+| **`curl http://127.0.0.1:<PORT>` berhasil, tetapi `curl http://<IP_LAN>:<PORT>` gagal (`Failed to connect`)** | `HOST` di `.env` masih `127.0.0.1` (atau tidak diisi sehingga memakai default loopback `127.0.0.1`). | Set `HOST=0.0.0.0` di `.env`, restart server, pastikan log menampilkan `Server listening on http://0.0.0.0:<PORT>`, dan buka port di firewall (`sudo ufw allow <PORT>/tcp`). |
+| **Login CMS lewat `http://<IP_LAN>:<PORT>` gagal menyimpan sesi / kembali ke halaman login** | Browser menolak cookie `Secure` pada IP non-localhost lewat HTTP biasa. | Pastikan `SECURE_CONNECTION=0` dan `ALLOW_INSECURE_DEV_COOKIE=true` di `.env` (kosongkan `CMS_ORIGIN` atau samakan persis dengan `http://<IP_LAN>:<PORT>`), lalu restart server. |
+| **Error `[SV-14] Boot produksi ditolak`** (`COOKIE_SECRET`, `ADMIN_INITIAL_PASSWORD`, `ROOT_CA_FINGERPRINT`) | `NODE_ENV=production` menolak rahasia bawaan/placeholder. | Generate `COOKIE_SECRET` dengan `openssl rand -hex 32`; isi `ADMIN_INITIAL_PASSWORD` kuat ≥ 12 karakter bukan `Admin123456!`; kosongkan `ROOT_CA_FINGERPRINT=` bila `SECURE_CONNECTION=0`, atau isi 64-hex SHA-256 Root CA bila `SECURE_CONNECTION=1`. |
+| **`ROOT_CA_FINGERPRINT` tetap ditolak meski dikosongkan** | Folder `apps/server/dist/` masih hasil build versi lama sebelum fitur `SECURE_CONNECTION=0`. | Sinkronkan repo dari GitHub (`git pull origin main`) lalu jalankan `pnpm build` / `npm run build` ulang. |
+| **Error `Unsupported state or unable to authenticate data` di `decryptPrivatePem` (`KeyService`)** | `COOKIE_SECRET` atau `SECRETS_KEY` diganti setelah `data/signing-key.json` sempat dibuat dengan kunci lama. | Build terbaru otomatis memigrasi kunci bawaan dev ke kunci produksi baru. Jika berasal dari kunci kustom berbeda dan belum ada node produksi yang ter-pairing, hapus `rm -f data/signing-key.json` lalu start ulang. Setelah berjalan di produksi, jaga agar `SECRETS_KEY` / `COOKIE_SECRET` tidak berubah. |
+| **Ingin mengganti port selain `3000`** | Port default adalah `3000`. | Atur `PORT=<port_baru>` di `.env` (atau override via terminal: `HOST=0.0.0.0 PORT=8000 npm start`), buka port pada firewall, dan masukkan `http://<IP_LAN>:<port_baru>` di `signage-node`. *(Jika menjalankan dev server CMS terpisah `pnpm start:cms`, sesuaikan target proxy di `apps/cms/vite.config.ts`.)* |
+
+### Sinkronisasi Pembaruan dari GitHub di Mesin Server
+File `.env`, `data/db.json`, `data/signing-key.json`, dan `data/media/*` diabaikan oleh `.gitignore` sehingga aman saat `git pull` / `git reset`:
+```bash
+cd /path/to/DigitalSignage/signage-server
+npm run stop
+
+cd /path/to/DigitalSignage
+git pull origin main
+# Jika terjadi bentrok file runtime lokal (mis. nonces.json / sessions.json):
+# rm -f signage-server/data/nonces.json signage-server/data/sessions.json
+# git fetch origin && git reset --hard origin/main
+
+cd /path/to/DigitalSignage/signage-server
+pnpm install --frozen-lockfile   # atau: npm install
+pnpm build                       # atau: npm run build
+pnpm start                       # atau: npm start
+```

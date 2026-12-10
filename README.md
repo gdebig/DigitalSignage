@@ -81,27 +81,55 @@ cd DigitalSignage
    ```
    *Perintah ini akan membaca `package.json` dan otomatis mengunduh semua pustaka yang dibutuhkan.*
 
-3. **Kompilasi kode server & CMS**:
+3. **Siapkan file konfigurasi `.env`** (khususnya jika menjalankan mode `NODE_ENV=production` atau ingin mengganti port / IP LAN):
+   ```bash
+   cp .env.example .env
+   ```
+   Edit `.env` sesuai kebutuhan mesin server (contoh menjalankan di port `8000` pada jaringan LAN HTTP):
+   ```env
+   HOST=0.0.0.0
+   PORT=8000
+   NODE_ENV=production
+   SECURE_CONNECTION=0
+   ALLOW_INSECURE_DEV_COOKIE=true
+   STORAGE_DIR=./data
+
+   # Generate dengan: openssl rand -hex 32
+   COOKIE_SECRET=<tempel-hasil-openssl-rand-hex-32>
+   # Opsional: kunci enkripsi tetap untuk signing-key.json & TOTP (generate: openssl rand -hex 32)
+   # SECRETS_KEY=<tempel-hasil-openssl-rand-hex-32>
+
+   ADMIN_INITIAL_USERNAME=admin
+   # Wajib >= 12 karakter & bukan sandi bawaan (Admin123456!) saat NODE_ENV=production
+   ADMIN_INITIAL_PASSWORD=<sandi-kuat-minimal-12-karakter>
+
+   # Kosongkan saat SECURE_CONNECTION=0 (LAN HTTP); wajib 64-hex SHA-256 Root CA saat SECURE_CONNECTION=1 (HTTPS)
+   ROOT_CA_FINGERPRINT=
+   ```
+   *(Catatan: Anda juga bisa menimpa port sekali jalan dari terminal tanpa mengedit `.env`, misalnya: `HOST=0.0.0.0 PORT=8000 npm start`.)*
+
+4. **Kompilasi kode server & CMS**:
    ```bash
    npm run build
    ```
-   *Perintah ini akan mengompilasi TypeScript backend dan membuat bundel frontend CMS di dalam folder `apps/cms/dist`.*
+   *Perintah ini akan mengompilasi TypeScript backend, memverifikasi route gate (`72 routes verified`), dan membuat bundel frontend CMS di dalam folder `apps/cms/dist`.*
 
-4. **Jalankan server produksi**:
+5. **Jalankan server produksi**:
    ```bash
    npm start
    ```
    *Server akan aktif dan menampilkan pesan:*
    ```text
-   [signage-server] Server listening on http://0.0.0.0:3000
+   [signage-server] Server listening on http://0.0.0.0:8000
    ```
+   *(Jika port tidak diubah di `.env`, default adalah `3000`.)*
 
-5. **Akses Dashboard CMS**:
-   * Buka peramban di komputer Anda: `http://localhost:3000` (atau `http://<IP_KOMPUTER_SERVER>:3000`).
+6. **Akses Dashboard CMS**:
+   * Buka peramban di komputer Anda: `http://localhost:<PORT>` atau `http://<IP_LAN_SERVER>:<PORT>` (misal `http://10.7.98.254:8000`).
    * **Login Admin Pertama Kali**:
-     * Username: `admin`
-     * Password: `Admin123456!`
-     * Selesaikan tantangan Captcha anti-bot.
+     * Username: sesuai `ADMIN_INITIAL_USERNAME` (default `admin`).
+     * Password: sesuai `ADMIN_INITIAL_PASSWORD` pada `.env` (jika `NODE_ENV=development` tanpa `.env`, default `Admin123456!`).
+     * Selesaikan tantangan Captcha 5 karakter anti-bot (klik gambar untuk mengganti captcha).
    * Masuk ke tab **Kelompok & Layar** untuk melihat daftar layar yang siap dipasangkan.
 
 ---
@@ -213,9 +241,9 @@ Lakukan langkah ini di komputer atau mini PC yang terhubung ke monitor TV displa
    * **Nama Layar Monitor**: Beri nama pengenal, misalnya `Layar-Lobby-Utama`.
    * **PIN Keamanan**: Masukkan 6 digit angka (misalnya: `123456`) untuk proteksi lokal.
    * Klik tombol **Mulai Pasangkan Layar**.
-2. Layar monitor akan menampilkan **6 digit Kode Pairing** (misal: `ABC-XYZ`).
-3. Buka CMS Server di browser Anda (`http://<IP_SERVER>:3000`), klik menu **Kelompok & Layar** &rarr; **Pasangkan Layar Baru**.
-4. Masukkan 6 digit kode pairing tersebut, lalu konfirmasi.
+2. Layar monitor akan menampilkan **8 karakter Kode Pairing** (misal: `AB12-CD34`).
+3. Buka CMS Server di browser Anda (`http://<IP_SERVER>:<PORT>`), klik menu **Kelompok & Layar** &rarr; **Pasangkan Layar Baru**.
+4. Masukkan 8 karakter kode pairing tersebut, lalu konfirmasi.
 5. **Selesai!** Layar monitor akan seketika terhubung, mengunduh playlist dan aset video ke penyimpanan lokal (*IndexedDB cache*), dan langsung menayangkan video secara otomatis.
 
 ---
@@ -295,10 +323,72 @@ Untuk komputer server atau kiosk yang menyala 24/7 tanpa operator, gunakan **PM2
 
 ---
 
-## 7. Panduan Pemecahan Masalah (Troubleshooting Sederhana)
+## 7. Panduan Pemecahan Masalah & Sinkronisasi Instalasi (Troubleshooting)
 
-* **Tanya: Mengapa saat membuka `http://<IP_SERVER>:3000` dari komputer lain halamannya tidak bisa dibuka?**
-  * *Solusi*: Pastikan server dan komputer lain berada pada satu jaringan Wi-Fi / LAN yang sama. Periksa apakah firewall server memblokir port 3000 (`sudo ufw allow 3000/tcp`).
+### A. Mengganti Port Server (Selain Port `3000`)
+* **Sekali jalan lewat terminal:**
+  ```bash
+  cd DigitalSignage/signage-server
+  HOST=0.0.0.0 PORT=8000 npm start
+  ```
+* **Permanen:** ubah `PORT=8000` (dan `HOST=0.0.0.0`) di `signage-server/.env`, buka port pada firewall (`sudo ufw allow 8000/tcp`), lalu restart server. Pada `signage-node`, masukkan URL server beserta port barunya (mis. `http://<IP_SERVER>:8000`).
+
+### B. Dashboard CMS Bisa Diakses lewat `127.0.0.1`, tetapi Gagal (`Failed to connect`) lewat IP LAN
+* **Penyebab:** `HOST` di `signage-server/.env` masih bernilai `127.0.0.1` (atau tidak diatur sehingga memakai default loopback `127.0.0.1`), sehingga server hanya mendengarkan koneksi lokal.
+* **Solusi:**
+  1. Edit `signage-server/.env` dan pastikan berisi:
+     ```env
+     HOST=0.0.0.0
+     PORT=8000
+     SECURE_CONNECTION=0
+     ALLOW_INSECURE_DEV_COOKIE=true
+     ```
+  2. Restart server (`npm run stop && npm start`) dan pastikan log menampilkan `Server listening on http://0.0.0.0:<PORT>`.
+  3. Buka port pada firewall server (`sudo ufw allow <PORT>/tcp`) jika diakses dari mesin lain di LAN.
+  4. `ALLOW_INSECURE_DEV_COOKIE=true` (bersama `SECURE_CONNECTION=0`) **wajib** aktif bila mengakses CMS lewat `http://<IP_LAN>:<PORT>` tanpa HTTPS agar browser mau menyimpan cookie sesi login.
+
+### C. Error `[SV-14] Boot produksi ditolak karena konfigurasi rahasia tidak aman`
+* **Penyebab:** `NODE_ENV=production` aktif di `.env`, tetapi `COOKIE_SECRET`, `ADMIN_INITIAL_PASSWORD`, atau `ROOT_CA_FINGERPRINT` masih memakai nilai bawaan/placeholder.
+* **Solusi:**
+  * `COOKIE_SECRET`: isi nilai acak ≥ 32 byte hasil `openssl rand -hex 32`.
+  * `ADMIN_INITIAL_PASSWORD`: isi sandi kuat ≥ 12 karakter, tidak sama dengan username, dan bukan sandi bawaan (`Admin123456!`).
+  * `ROOT_CA_FINGERPRINT`:
+    * Jika memakai **LAN HTTP (`SECURE_CONNECTION=0`)**: **kosongkan** (`ROOT_CA_FINGERPRINT=`).
+    * Jika memakai **HTTPS (`SECURE_CONNECTION=1`)**: isi 64 karakter hex SHA-256 sertifikat Root CA (tanpa tanda `:`), diambil dengan:
+      ```bash
+      openssl x509 -in /path/to/root.crt -noout -fingerprint -sha256 \
+        | sed 's/^.*=//; s/://g' | tr '[:upper:]' '[:lower:]'
+      ```
+
+### D. Error `Error: Unsupported state or unable to authenticate data` di `decryptPrivatePem` (`KeyService`)
+* **Penyebab:** `data/signing-key.json` sebelumnya dibuat dan dienkripsi AES-256-GCM menggunakan `COOKIE_SECRET` / `SECRETS_KEY` lama, lalu nilai `COOKIE_SECRET` / `SECRETS_KEY` di `.env` diubah.
+* **Solusi:**
+  * Pada versi terbaru, jika `signing-key.json` sebelumnya terenkripsi memakai kunci bawaan dev, server akan otomatis memigrasikannya (re-encrypt) ke `COOKIE_SECRET` / `SECRETS_KEY` baru tanpa kehilangan kunci.
+  * Jika sebelumnya terenkripsi memakai kunci kustom lain dan belum ada node produksi yang ter-pairing, hapus kunci lama agar dibuat ulang:
+    ```bash
+    rm -f DigitalSignage/signage-server/data/signing-key.json
+    ```
+  * Setelah berjalan di produksi, **jangan mengubah `COOKIE_SECRET` (atau tetapkan `SECRETS_KEY` terpisah yang stabil)** agar `signing-key.json` dan rahasia TOTP tetap bisa didekripsi saat restart.
+
+### E. Sinkronisasi Pembaruan dari GitHub pada Mesin Server Lain
+File `.env`, `data/db.json`, `data/signing-key.json`, dan `data/media/*` berada di `.gitignore` sehingga **tidak tertimpa** saat sinkronisasi git:
+```bash
+cd /path/to/DigitalSignage/signage-server
+npm run stop
+
+cd /path/to/DigitalSignage
+git pull origin main
+# Jika gagal karena file runtime lokal bentrok (mis. nonces.json/sessions.json):
+# rm -f signage-server/data/nonces.json signage-server/data/sessions.json
+# git fetch origin && git reset --hard origin/main
+
+cd /path/to/DigitalSignage/signage-server
+pnpm install --frozen-lockfile   # atau: npm install
+pnpm build                       # atau: npm run build
+pnpm start                       # atau: npm start
+```
+
+### F. Pertanyaan Umum Lainnya
 * **Tanya: Mengapa video pada monitor tidak bersuara?**
   * *Solusi*: Kebijakan keamanan browser secara default membisukan audio yang berputar otomatis. Pastikan peramban Chrome dijalankan dengan flag `--autoplay-policy=no-user-gesture-required`. Jika dibuka biasa, cukup klik satu kali di mana saja pada layar monitor untuk mengaktifkan suara.
 * **Tanya: Bagaimana jika saya ingin mengganti server atau PIN layar yang sudah tersimpan?**
