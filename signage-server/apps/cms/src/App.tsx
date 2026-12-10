@@ -918,57 +918,59 @@ export default function App() {
                   </button>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.65rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', marginBottom: '0.65rem' }}>
                   <div
                     style={{
                       border: '1px solid #334155',
-                      borderRadius: '4px',
-                      overflow: 'hidden',
-                      width: '160px',
-                      height: '50px',
+                      borderRadius: '6px',
+                      width: '100%',
+                      maxWidth: '232px',
+                      minHeight: '72px',
+                      padding: '4px',
+                      boxSizing: 'border-box',
+                      flexShrink: 0,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       background: '#090d16',
-                      cursor: captchaError ? 'pointer' : 'default'
+                      cursor: 'pointer'
                     }}
-                    onClick={captchaError ? fetchCaptcha : undefined}
-                    title={captchaError ? 'Klik untuk memuat ulang captcha' : undefined}
+                    onClick={fetchCaptcha}
+                    title="Klik untuk mengganti gambar captcha"
                   >
                     {captchaLoading ? (
-                      <div style={{ padding: '8px', color: '#38bdf8', fontSize: '11px', textAlign: 'center' }}>
+                      <div style={{ padding: '8px', color: '#38bdf8', fontSize: '12px', textAlign: 'center' }}>
                         Memuat...
                       </div>
                     ) : captchaError ? (
-                      <div style={{ padding: '4px', color: '#ef4444', fontSize: '10px', textAlign: 'center', lineHeight: 1.2 }}>
+                      <div style={{ padding: '6px', color: '#ef4444', fontSize: '11px', textAlign: 'center', lineHeight: 1.3 }}>
                         ⚠️ Gagal memuat.<br /><span style={{ textDecoration: 'underline' }}>Klik coba lagi</span>
                       </div>
                     ) : captchaSvg ? (
                       <div
-                        style={{ width: '160px', height: '50px', display: 'flex' }}
+                        style={{ width: '100%', maxWidth: '220px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                         dangerouslySetInnerHTML={{ __html: captchaSvg }}
                       />
                     ) : (
                       <div
-                        style={{ padding: '8px', color: '#38bdf8', fontSize: '11px', textAlign: 'center', cursor: 'pointer' }}
-                        onClick={fetchCaptcha}
+                        style={{ padding: '8px', color: '#38bdf8', fontSize: '12px', textAlign: 'center' }}
                       >
                         Klik untuk memuat
                       </div>
                     )}
                   </div>
-                  <span style={{ fontSize: '0.75rem', color: '#64748b', lineHeight: 1.3 }}>
-                    Ketik 5 karakter yang tampak pada gambar
+                  <span style={{ fontSize: '0.75rem', color: '#94a3b8', lineHeight: 1.3, textAlign: 'center' }}>
+                    Ketik 5 karakter yang tampak pada gambar (klik gambar untuk ganti)
                   </span>
                 </div>
 
                 <input
                   type="text"
-                  maxLength={6}
+                  maxLength={5}
                   placeholder="Masukkan 5 kode captcha"
                   value={captchaAnswer}
                   onChange={(e) => setCaptchaAnswer(e.target.value)}
-                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#38bdf8', fontWeight: 'bold', letterSpacing: '2px', textAlign: 'center', borderRadius: '4px', textTransform: 'uppercase' }}
+                  style={{ width: '100%', padding: '0.6rem', background: '#0f172a', border: '1px solid #334155', color: '#38bdf8', fontWeight: 'bold', letterSpacing: '3px', textAlign: 'center', borderRadius: '4px', textTransform: 'uppercase' }}
                 />
               </div>
 
