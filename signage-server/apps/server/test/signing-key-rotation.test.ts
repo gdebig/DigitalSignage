@@ -134,4 +134,26 @@ describe('SK1-7 — Enkripsi Kunci Penandatangan Saat Diam, Rotasi Tumpang-Tindi
     expect(JSON.stringify(listRes.json())).not.toContain('PRIVATE KEY');
     expect(JSON.stringify(listRes.json())).not.toContain('enc_private');
   });
+
+  it('migrates signing-key.json transparently from default dev COOKIE_SECRET to a strong production secret while keeping custom-key mismatches fail-closed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'signage-sk1-7-migrate-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    const devDefaultSecret = 'digital-signage-super-secure-cookie-secret-32-chars-min';
+    const prodStrongSecret = 'prod-strong-random-cookie-secret-9f8e7d6c5b4a3210';
+
+    // 1. Awal dibuat dengan COOKIE_SECRET bawaan dev
+    const ksDev = new KeyService(dir, devDefaultSecret);
+    const originalKid = ksDev.getKeyInfo().kid;
+    const originalPub = ksDev.getPublicKeyPem();
+
+    // 2. Saat user mengganti ke COOKIE_SECRET/SECRETS_KEY produksi kuat -> otomatis re-encrypt tanpa kehilangan kunci
+    const ksProd = new KeyService(dir, prodStrongSecret);
+    expect(ksProd.getKeyInfo().kid).toBe(originalKid);
+    expect(ksProd.getPublicKeyPem()).toBe(originalPub);
+
+    // 3. Setelah dimigrasi ke kunci kuat, kunci dev lama & kunci kustom lain WAJIB ditolak (fail-closed)
+    expect(() => new KeyService(dir, devDefaultSecret)).toThrow(/Gagal mendekripsi/);
+    expect(() => new KeyService(dir, 'another-different-custom-production-secret-32-bytes')).toThrow(/Gagal mendekripsi/);
+  });
 });

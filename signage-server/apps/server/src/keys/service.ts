@@ -51,6 +51,12 @@ export interface SigningKeyPublicMetadata {
   jwk: any;
 }
 
+const LEGACY_DEV_WRAPPING_SECRETS = [
+  'digital-signage-super-secure-cookie-secret-32-chars-min',
+  'change-this-to-a-secure-random-32-chars-string-in-production',
+  'signage-dev-ephemeral-signing-key-wrap'
+];
+
 function deriveWrappingKey(secret?: string): Buffer {
   const ikm = Buffer.from(
     secret && secret.trim() ? secret.trim() : 'signage-dev-ephemeral-signing-key-wrap',
@@ -137,15 +143,54 @@ export class KeyService {
       const parsed = JSON.parse(raw);
 
       if (parsed && parsed.version === 2 && Array.isArray(parsed.keys) && parsed.keys.length > 0) {
-        this.entries = parsed.keys.map((k: PersistedKeyEntry) => ({
-          kid: k.kid,
-          privateKeyPem: decryptPrivatePem(k.enc_private, this.wrapKey),
-          publicKeyPem: k.publicKeyPem,
-          jwk: k.jwk,
-          status: k.status,
-          createdAt: k.createdAt,
-          overlapUntil: k.overlapUntil ?? null
-        }));
+        const tryDecryptAll = (wrapKey: Buffer): RuntimeKeyEntry[] =>
+          parsed.keys.map((k: PersistedKeyEntry) => ({
+            kid: k.kid,
+            privateKeyPem: decryptPrivatePem(k.enc_private, wrapKey),
+            publicKeyPem: k.publicKeyPem,
+            jwk: k.jwk,
+            status: k.status,
+            createdAt: k.createdAt,
+            overlapUntil: k.overlapUntil ?? null
+          }));
+
+        try {
+          this.entries = tryDecryptAll(this.wrapKey);
+        } catch (primaryErr) {
+          // Migrasi satu kali secara transparan bila signing-key.json sebelumnya dibuat
+          // menggunakan kunci dev bawaan (mis. sebelum user mengganti COOKIE_SECRET/SECRETS_KEY untuk produksi).
+          // Kunci produksi kustom yang tidak cocok TETAP ditolak (fail-closed).
+          const trimmedSecret = (wrappingSecret || '').trim();
+          const isCurrentStrongCustom =
+            trimmedSecret.length > 0 && !LEGACY_DEV_WRAPPING_SECRETS.includes(trimmedSecret);
+
+          let migrated: RuntimeKeyEntry[] | null = null;
+          if (isCurrentStrongCustom) {
+            for (const legacySecret of LEGACY_DEV_WRAPPING_SECRETS) {
+              try {
+                migrated = tryDecryptAll(deriveWrappingKey(legacySecret));
+                break;
+              } catch {
+                // Coba kandidat kunci dev bawaan berikutnya
+              }
+            }
+          }
+
+          if (migrated) {
+            this.entries = migrated;
+            this.persist();
+            console.warn(
+              `[KeyService] ${this.keyFile} berhasil dimigrasi (re-encrypt) dari kunci dev bawaan ke SECRETS_KEY/COOKIE_SECRET baru.`
+            );
+          } else {
+            const detail = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+            throw new Error(
+              `[KeyService] Gagal mendekripsi ${this.keyFile} (${detail}). ` +
+                `Nilai SECRETS_KEY/COOKIE_SECRET saat ini berbeda dari kunci yang digunakan saat signing-key.json dibuat. ` +
+                `Gunakan kembali SECRETS_KEY/COOKIE_SECRET lama, atau hapus ${this.keyFile} jika belum ada node produksi yang ter-pairing agar kunci baru dibuat ulang.`
+            );
+          }
+        }
         if (!this.entries.some((e) => e.status === 'active')) {
           throw new Error('Tidak ada kunci penandatangan aktif di signing-key.json');
         }
