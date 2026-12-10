@@ -16,6 +16,8 @@
     "build:sim": "pnpm --filter @signage/protocol build && pnpm --filter @signage/server-sim build",
     "start:sim": "node tools/server-sim/dist/index.js",
     "stop:sim": "pkill -f 'server-sim/dist/index.js' 2>/dev/null || true",
+    "start:desktop": "pnpm --filter @signage/desktop dev",
+    "setup:desktop": "./install-tauri-prereqs.sh",
     "dev": "pnpm --filter @signage/web dev",
     "build": "pnpm --filter @signage/protocol build && pnpm --filter @signage/engine build && pnpm --filter @signage/player-core build && pnpm --filter @signage/web build && pnpm --filter @signage/host build",
     "lint": "node scripts/lint.mjs",
