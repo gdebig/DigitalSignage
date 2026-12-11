@@ -40,7 +40,135 @@ export function resolveProxyTargets(env: Record<string, string | undefined> = pr
 }
 
 /**
- * Dev-only same-origin proxy (`/__dev_proxy`) agar mode `pnpm dev` / `pnpm start` (browser-only)
+ * Dev/preview dynamic WebSocket tunnel (`/__dev_ws_proxy?target=ws://.../ws/player`) agar
+ * `WebNetAdapter.createWebSocket()` dapat terhubung ke IP/port `signage-server` mana pun yang
+ * dimasukkan pada UI setup (mis. `http://10.7.98.254:8000`) tanpa bergantung pada `SERVER_URL`
+ * statis atau `127.0.0.1:3000`, sekaligus menghapus header `Origin` browser (SC-18 / SEC-T27).
+ */
+function attachDynamicWsProxy(httpServer: any): void {
+  if (!httpServer || typeof httpServer.on !== 'function') return;
+
+  httpServer.on('upgrade', (req: any, clientSocket: any, head: Buffer) => {
+    const reqUrl = String(req.url || '');
+    if (reqUrl !== '/__dev_ws_proxy' && !reqUrl.startsWith('/__dev_ws_proxy?')) {
+      return;
+    }
+
+    let parsedTarget: URL;
+    try {
+      const localUrl = new URL(reqUrl, 'http://127.0.0.1');
+      const rawTarget = (localUrl.searchParams.get('target') || '').trim();
+      parsedTarget = new URL(rawTarget);
+      if (
+        (parsedTarget.protocol !== 'ws:' && parsedTarget.protocol !== 'wss:') ||
+        parsedTarget.pathname !== '/ws/player'
+      ) {
+        throw new Error('Only ws/wss /ws/player target allowed');
+      }
+    } catch {
+      if (clientSocket.writable) {
+        clientSocket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      } else {
+        clientSocket.destroy();
+      }
+      return;
+    }
+
+    const upstreamUrl = new URL(parsedTarget.toString());
+    upstreamUrl.protocol = parsedTarget.protocol === 'wss:' ? 'https:' : 'http:';
+
+    const upstreamHeaders: Record<string, string> = {
+      host: parsedTarget.host,
+      upgrade: 'websocket',
+      connection: 'Upgrade'
+    };
+    for (const key of [
+      'sec-websocket-key',
+      'sec-websocket-version',
+      'sec-websocket-protocol',
+      'sec-websocket-extensions',
+      'authorization'
+    ]) {
+      const val = req.headers[key];
+      if (typeof val === 'string' && val.length > 0) {
+        upstreamHeaders[key] = val;
+      } else if (Array.isArray(val) && val.length > 0) {
+        upstreamHeaders[key] = val.join(', ');
+      }
+    }
+    // Sengaja TIDAK meneruskan header `origin` agar lolos kebijakan SC-18 / SEC-T27 di signage-server
+
+    const requestFn = upstreamUrl.protocol === 'https:' ? httpsRequest : httpRequest;
+    const upstreamReq = requestFn(upstreamUrl, {
+      method: 'GET',
+      headers: upstreamHeaders
+    });
+
+    const cleanup = (a?: any, b?: any) => {
+      try {
+        if (a && !a.destroyed) a.destroy();
+      } catch {}
+      try {
+        if (b && !b.destroyed) b.destroy();
+      } catch {}
+    };
+
+    upstreamReq.on('upgrade', (upstreamRes, upstreamSocket, upstreamHead) => {
+      let rawResponse = `HTTP/1.1 ${upstreamRes.statusCode || 101} ${upstreamRes.statusMessage || 'Switching Protocols'}\r\n`;
+      for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) {
+        rawResponse += `${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}\r\n`;
+      }
+      rawResponse += '\r\n';
+      clientSocket.write(rawResponse);
+      if (upstreamHead && upstreamHead.length > 0) {
+        clientSocket.write(upstreamHead);
+      }
+      if (head && head.length > 0) {
+        upstreamSocket.write(head);
+      }
+
+      upstreamSocket.pipe(clientSocket);
+      clientSocket.pipe(upstreamSocket);
+
+      clientSocket.on('error', () => cleanup(upstreamSocket, clientSocket));
+      upstreamSocket.on('error', () => cleanup(clientSocket, upstreamSocket));
+      clientSocket.on('close', () => cleanup(upstreamSocket));
+      upstreamSocket.on('close', () => cleanup(clientSocket));
+    });
+
+    upstreamReq.on('response', (upstreamRes) => {
+      if (clientSocket.writable) {
+        let rawResponse = `HTTP/1.1 ${upstreamRes.statusCode || 502} ${upstreamRes.statusMessage || 'Bad Gateway'}\r\n`;
+        for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) {
+          rawResponse += `${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}\r\n`;
+        }
+        rawResponse += '\r\n';
+        clientSocket.write(rawResponse);
+        upstreamRes.pipe(clientSocket);
+      } else {
+        upstreamRes.resume();
+        clientSocket.destroy();
+      }
+    });
+
+    upstreamReq.on('error', () => {
+      if (clientSocket.writable) {
+        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      } else {
+        clientSocket.destroy();
+      }
+    });
+
+    clientSocket.on('error', () => {
+      upstreamReq.destroy();
+    });
+
+    upstreamReq.end();
+  });
+}
+
+/**
+ * Dev-only same-origin proxy (`/__dev_proxy` & `/__dev_ws_proxy`) agar mode `pnpm dev` / `pnpm start` (browser-only)
  * dapat menghubungi `signage-server` di port/IP LAN mana pun tanpa terblokir CORS browser,
  * tanpa perlu mengaktifkan CORS wildcard di `signage-server` (menjaga SV-07 tetap ketat).
  */
@@ -134,9 +262,11 @@ function devSameOriginProxyPlugin(): Plugin {
     name: 'signage-dev-same-origin-proxy',
     configureServer(server) {
       server.middlewares.use(middleware);
+      attachDynamicWsProxy(server.httpServer);
     },
     configurePreviewServer(server) {
       server.middlewares.use(middleware);
+      attachDynamicWsProxy(server.httpServer);
     }
   };
 }

@@ -90,9 +90,16 @@ export class WebNetAdapter implements NetAdapter {
     if (typeof window !== 'undefined' && window.location?.host) {
       try {
         const parsed = new URL(url);
-        if (parsed.pathname === '/ws/player' && parsed.host !== window.location.host) {
+        if (
+          (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
+          parsed.pathname === '/ws/player' &&
+          parsed.host !== window.location.host
+        ) {
           const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-          return new window.WebSocket(`${wsProto}//${window.location.host}/ws/player`, protocols);
+          return new window.WebSocket(
+            `${wsProto}//${window.location.host}/__dev_ws_proxy?target=${encodeURIComponent(url)}`,
+            protocols
+          );
         }
       } catch {
         // fallback ke URL asli

@@ -1,7 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServerSim } from '../tools/server-sim/src/index.js';
 import viteConfigExport, { resolveProxyTargets } from '../apps/web/vite.config.js';
@@ -109,19 +112,21 @@ describe('N0-6 — Production Web Build, Loopback Preview & Env-Driven Proxy', (
     const sim = createServerSim({ fault: 'none' });
     await sim.app.listen({ port: simPort, host: '127.0.0.1' });
 
+    const localViteBin = resolve(WEB_DIR, 'node_modules/.bin/vite');
+    const cmd = existsSync(localViteBin) ? localViteBin : 'pnpm';
+    const args = existsSync(localViteBin)
+      ? ['preview', '--host', '127.0.0.1', '--port', String(previewPort), '--strictPort']
+      : ['exec', 'vite', 'preview', '--host', '127.0.0.1', '--port', String(previewPort), '--strictPort'];
+
     try {
-      const proc = spawn(
-        'pnpm',
-        ['exec', 'vite', 'preview', '--host', '127.0.0.1', '--port', String(previewPort), '--strictPort'],
-        {
-          cwd: WEB_DIR,
-          env: {
-            ...process.env,
-            SERVER_URL: `http://127.0.0.1:${simPort}`
-          },
-          stdio: ['ignore', 'pipe', 'pipe']
-        }
-      );
+      const proc = spawn(cmd, args, {
+        cwd: WEB_DIR,
+        env: {
+          ...process.env,
+          SERVER_URL: `http://127.0.0.1:${simPort}`
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
       procs.push(proc);
 
       const baseUrl = `http://127.0.0.1:${previewPort}`;
@@ -164,6 +169,125 @@ describe('N0-6 — Production Web Build, Loopback Preview & Env-Driven Proxy', (
       await new Promise<void>((resolve) => proc.once('exit', () => resolve()));
     } finally {
       await sim.app.close();
+    }
+  }, 20_000);
+
+  it('tunnels /__dev_ws_proxy dynamically to arbitrary server IP/port without SERVER_URL and strips Origin header', async () => {
+    const upstreamPort = await getFreePort();
+    const previewPort = await getFreePort();
+    let seenOrigin: string | undefined = 'NOT_CALLED';
+    let seenSubprotocol: string | undefined;
+
+    // Minimal RFC 6455 upstream WebSocket server on a dynamic non-3000 port
+    const upstreamSockets = new Set<net.Socket>();
+    const upstreamSrv = http.createServer();
+    upstreamSrv.on('upgrade', (req, socket) => {
+      upstreamSockets.add(socket as net.Socket);
+      socket.once('close', () => upstreamSockets.delete(socket as net.Socket));
+      seenOrigin = req.headers.origin;
+      seenSubprotocol = req.headers['sec-websocket-protocol'] as string | undefined;
+      const key = String(req.headers['sec-websocket-key'] || '');
+      const accept = createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64');
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n` +
+          (seenSubprotocol ? `Sec-WebSocket-Protocol: ${seenSubprotocol}\r\n` : '') +
+          '\r\n'
+      );
+      socket.on('data', (chunk) => socket.write(chunk));
+    });
+    await new Promise<void>((r) => upstreamSrv.listen(upstreamPort, '127.0.0.1', () => r()));
+
+    const localViteBin = resolve(WEB_DIR, 'node_modules/.bin/vite');
+    const cmd = existsSync(localViteBin) ? localViteBin : 'pnpm';
+    const args = existsSync(localViteBin)
+      ? ['preview', '--host', '127.0.0.1', '--port', String(previewPort), '--strictPort']
+      : ['exec', 'vite', 'preview', '--host', '127.0.0.1', '--port', String(previewPort), '--strictPort'];
+
+    try {
+      const cleanEnv = { ...process.env };
+      delete cleanEnv.SERVER_URL;
+      const proc = spawn(cmd, args, {
+        cwd: WEB_DIR,
+        env: cleanEnv,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      procs.push(proc);
+
+      const baseUrl = `http://127.0.0.1:${previewPort}`;
+      await waitForHttp(`${baseUrl}/`);
+
+      // 1. Valid dynamic target /ws/player with browser Origin header -> 101, Origin stripped, payload echoed
+      const targetWs = `ws://127.0.0.1:${upstreamPort}/ws/player`;
+      const echoed = await new Promise<string>((resolveEcho, rejectEcho) => {
+        const req = http.request({
+          host: '127.0.0.1',
+          port: previewPort,
+          path: `/__dev_ws_proxy?target=${encodeURIComponent(targetWs)}`,
+          headers: {
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+            'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            'Sec-WebSocket-Version': '13',
+            'Sec-WebSocket-Protocol': 'signage.v1',
+            Origin: `http://127.0.0.1:${previewPort}`
+          }
+        });
+        req.on('upgrade', (res, socket) => {
+          expect(res.statusCode).toBe(101);
+          expect(res.headers['sec-websocket-protocol']).toBe('signage.v1');
+          socket.once('data', (buf) => {
+            socket.destroy();
+            resolveEcho(buf.toString('utf8'));
+          });
+          socket.write('PING_DYNAMIC_WS');
+        });
+        req.on('response', (res) => rejectEcho(new Error(`Unexpected HTTP ${res.statusCode}`)));
+        req.on('error', rejectEcho);
+        req.end();
+      });
+
+      expect(seenOrigin).toBeUndefined();
+      expect(seenSubprotocol).toBe('signage.v1');
+      expect(echoed).toBe('PING_DYNAMIC_WS');
+
+      // 2. Non-/ws/player path MUST be rejected with 400
+      const badStatus = await new Promise<number>((resolveStatus, rejectStatus) => {
+        const req = http.request({
+          host: '127.0.0.1',
+          port: previewPort,
+          path: `/__dev_ws_proxy?target=${encodeURIComponent(`ws://127.0.0.1:${upstreamPort}/other`)}`,
+          headers: {
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+            'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            'Sec-WebSocket-Version': '13'
+          }
+        });
+        req.on('response', (res) => {
+          res.resume();
+          resolveStatus(res.statusCode || 0);
+        });
+        req.on('upgrade', () => rejectStatus(new Error('Expected 400 rejection')));
+        req.on('error', rejectStatus);
+        req.end();
+      });
+      expect(badStatus).toBe(400);
+
+      proc.kill('SIGTERM');
+      await new Promise<void>((r) => proc.once('exit', () => r()));
+    } finally {
+      for (const s of upstreamSockets) {
+        try {
+          s.destroy();
+        } catch {}
+      }
+      (upstreamSrv as any).closeAllConnections?.();
+      await new Promise<void>((r) => upstreamSrv.close(() => r()));
     }
   }, 20_000);
 });
