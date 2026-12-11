@@ -310,8 +310,13 @@ export class ConnectionManager {
       } catch {}
     };
 
-    socket.onclose = () => {
+    socket.onclose = (ev: any) => {
       if (this.stopped || this.ws !== socket) return;
+      const code = ev?.code;
+      const reason = ev?.reason;
+      if (code && code !== 1000 && code !== 1001) {
+        console.warn(`[signage-node] WebSocket terputus (code=${code}${reason ? `, reason=${reason}` : ''})`);
+      }
       this.connected = false;
       this.events.onStateChange?.(this.mode, false);
       this.handleWsFailure();

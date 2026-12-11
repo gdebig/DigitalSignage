@@ -307,6 +307,9 @@ export class SyncEngine {
         }
 
         // 4. transient (including 401 without code, bad_signature, bad_request_auth, <3 invalid_token)
+        console.warn(
+          `[signage-node] Sinkronisasi manifest ditolak server (HTTP ${res.status}, code=${body?.code || 'unknown'}): ${body?.error || ''}`
+        );
         this.downloading = false;
         return false;
       }
@@ -360,6 +363,14 @@ export class SyncEngine {
       this.persistedSignedManifest = manifest;
       this.activeManifest = manifestToActivate;
       this.currentEtag = res.headers['etag'] || `W/"${manifest.version}"`;
+      const rootNode = manifestToActivate.items?.[manifestToActivate.root];
+      const itemCount =
+        rootNode?.type === 'playlist' && Array.isArray(rootNode.children) ? rootNode.children.length : rootNode ? 1 : 0;
+      if (itemCount === 0) {
+        console.warn(
+          '[signage-node] Manifest aktif tidak memiliki item playlist (0 item). Pastikan Playlist sudah dibuat dan ditugaskan ke Layar/Kelompok pada CMS.'
+        );
+      }
       this.events.onManifestActivated?.(manifestToActivate);
 
       // 4. Run GC on unreferenced assets (hanya sesudah aktivasi penuh + 24 jam, menjaga prevManifest)

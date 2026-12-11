@@ -175,6 +175,25 @@ async function bootstrap() {
     isPollingPairing = false;
   }
 
+  /**
+   * Bersihkan state manifest/kunci/perintah sesi lama saat pairing baru atau reset,
+   * agar `last_manifest_serial` atau `pinned_server_signing_keys` dari server sebelumnya
+   * tidak menolak manifest serial awal (`serial: 1`) dari server fresh install.
+   */
+  async function clearPairingSessionState() {
+    for (const key of [
+      'last_manifest_serial',
+      'pinned_server_signing_keys',
+      'active_manifest',
+      'active_manifest_prev',
+      'executed_command_ids'
+    ]) {
+      try {
+        await storage.removeItem(key);
+      } catch {}
+    }
+  }
+
   function returnToSignagePlayback() {
     if (savedConfig && savedConfig.deviceId && savedConfig.deviceToken) {
       stopActivePolling();
@@ -675,6 +694,7 @@ async function bootstrap() {
           }
           stopActivePlayer();
           await storage.removeItem('player_config');
+          await clearPairingSessionState();
           await keyStore.clearKeys();
           savedConfig = null;
           guardLock.setPinVerifier(null);
@@ -738,11 +758,12 @@ async function bootstrap() {
             serverSigningKeys: pollData.server_signing_keys,
             pinVerifier
           };
+          await clearPairingSessionState();
           await storage.setItem('player_config', JSON.stringify(savedConfig));
           guardLock.setPinVerifier(pinVerifier);
           setupGuard.setPaired(true);
           renderOverlay();
-          await startPlayer(savedConfig);
+          await startPlayer(savedConfig, true);
           return;
         } else if (pollData.status === 'expired') {
           stopActivePolling();
@@ -896,7 +917,7 @@ async function bootstrap() {
     return null;
   }
 
-  async function startPlayer(cfg: any) {
+  async function startPlayer(cfg: any, immediateWsConnect = false) {
     stopActivePlayer();
 
     displayContent.innerHTML = `
@@ -912,6 +933,7 @@ async function bootstrap() {
 
     const player = new PlayerCore(net, keyStore, storage, deviceInfo, {
       ...cfg,
+      ...(immediateWsConnect ? { bootJitterMaxSeconds: 0 } : {}),
       commandCallbacks: {
         onReload: () => {
           window.location.reload();
@@ -923,6 +945,7 @@ async function bootstrap() {
         onReset: async () => {
           stopActivePlayer();
           await storage.removeItem('player_config');
+          await clearPairingSessionState();
           await keyStore.clearKeys();
           savedConfig = null;
           guardLock.setPinVerifier(null);
@@ -1004,6 +1027,7 @@ async function bootstrap() {
             mediaEl as any,
             item,
             (failedItem, reason) => {
+              console.warn(`[signage-node] Gagal memutar media ${failedItem.id} (${failedItem.type}): ${reason}`);
               void player.reportRenderError(failedItem, reason);
             },
             { loadTimeoutMs: DEFAULT_MEDIA_LOAD_TIMEOUT_MS }

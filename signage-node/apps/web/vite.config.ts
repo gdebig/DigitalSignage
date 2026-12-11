@@ -230,7 +230,7 @@ function devSameOriginProxyPlugin(): Plugin {
       const requestFn = parsedTarget.protocol === 'https:' ? httpsRequest : httpRequest;
       const upstream = requestFn(
         parsedTarget,
-        { method: targetMethod, headers: forwardHeaders, timeout: 30_000 },
+        { method: targetMethod, headers: forwardHeaders, timeout: 120_000 },
         (upRes) => {
           res.statusCode = upRes.statusCode || 502;
           for (const [k, v] of Object.entries(upRes.headers)) {
