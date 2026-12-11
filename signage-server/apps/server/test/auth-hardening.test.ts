@@ -246,4 +246,113 @@ describe('SK1-1 — Autentikasi Keras (Argon2id + Rehash, Kebijakan Sandi, TOTP 
     expect(await db.getSession(s1)).toBeUndefined();
     expect(await db.getSession(s2)).toBeUndefined();
   });
+
+  it('allows non-Secure session_id cookie on LAN HTTP (NODE_ENV=production, SECURE_CONNECTION=0, ALLOW_INSECURE_DEV_COOKIE=1/true) and still enforces __Host-session when SECURE_CONNECTION=1', async () => {
+    const dirLan = mkdtempSync(join(tmpdir(), 'signage-lan-cookie-'));
+    cleanups.push(() => rmSync(dirLan, { recursive: true, force: true }));
+
+    const lanConfig = loadConfig({
+      PORT: '0',
+      HOST: '0.0.0.0',
+      NODE_ENV: 'production',
+      SECURE_CONNECTION: '0',
+      ALLOW_INSECURE_DEV_COOKIE: '1',
+      STORAGE_DIR: dirLan,
+      COOKIE_SECRET: 'lan-http-prod-cookie-secret-minimum-32-chars-ok',
+      ADMIN_INITIAL_PASSWORD: 'ProdStrongPassword#2026!',
+      ROOT_CA_FINGERPRINT: ''
+    });
+    expect(lanConfig.ALLOW_INSECURE_DEV_COOKIE).toBe(true);
+
+    const lanApp = buildApp(lanConfig);
+    await lanApp.ready();
+    cleanups.push(async () => {
+      (lanApp as any).realtimeService?.close();
+      await lanApp.close();
+    });
+
+    const captcha = (lanApp as any).captchaService.generate();
+    const captchaRecord = (lanApp as any).captchaService.store.get(captcha.id);
+    const loginRes = await lanApp.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { host: '10.7.98.254:8000', origin: 'http://10.7.98.254:8000' },
+      payload: {
+        username: 'admin',
+        password: lanConfig.ADMIN_INITIAL_PASSWORD,
+        captcha_id: captcha.id,
+        captcha_answer: captchaRecord.text
+      }
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const setCookieRaw = loginRes.headers['set-cookie'];
+    const setCookieList = Array.isArray(setCookieRaw) ? setCookieRaw : setCookieRaw ? [String(setCookieRaw)] : [];
+    const devCookieHeader = setCookieList.find((c) => c.startsWith('session_id='));
+    expect(devCookieHeader).toBeDefined();
+    expect(devCookieHeader).toContain('HttpOnly');
+    expect(devCookieHeader).not.toContain('Secure');
+
+    const sid = loginRes.cookies.find((c: any) => c.name === 'session_id')!.value;
+    const csrf = loginRes.json().csrf_token as string;
+    const meRes = await lanApp.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { cookie: `session_id=${sid}`, host: '10.7.98.254:8000' }
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().user.username).toBe('admin');
+
+    // Upload route authenticates with session_id + X-CSRF-Token (400 no_file rather than 401 unauthenticated)
+    const boundary = '----SignageTestBoundary';
+    const uploadRes = await lanApp.inject({
+      method: 'POST',
+      url: '/api/v1/media/upload',
+      headers: {
+        cookie: `session_id=${sid}`,
+        'x-csrf-token': csrf,
+        host: '10.7.98.254:8000',
+        origin: 'http://10.7.98.254:8000',
+        'content-type': `multipart/form-data; boundary=${boundary}`
+      },
+      payload: `--${boundary}--\r\n`
+    });
+    expect(uploadRes.statusCode).not.toBe(401);
+    expect(uploadRes.statusCode).not.toBe(403);
+
+    // SECURE_CONNECTION=1 MUST still enforce __Host-session; Secure even if ALLOW_INSECURE_DEV_COOKIE=true
+    const dirHttps = mkdtempSync(join(tmpdir(), 'signage-https-cookie-'));
+    cleanups.push(() => rmSync(dirHttps, { recursive: true, force: true }));
+    const httpsConfig = loadConfig({
+      PORT: '0',
+      HOST: '127.0.0.1',
+      NODE_ENV: 'production',
+      SECURE_CONNECTION: '1',
+      ALLOW_INSECURE_DEV_COOKIE: 'true',
+      STORAGE_DIR: dirHttps,
+      COOKIE_SECRET: 'https-prod-cookie-secret-minimum-32-chars-ok',
+      ADMIN_INITIAL_PASSWORD: 'ProdStrongPassword#2026!',
+      ROOT_CA_FINGERPRINT: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    });
+    const httpsApp = buildApp(httpsConfig);
+    await httpsApp.ready();
+    cleanups.push(async () => {
+      (httpsApp as any).realtimeService?.close();
+      await httpsApp.close();
+    });
+    const httpsCaptcha = (httpsApp as any).captchaService.generate();
+    const httpsCaptchaRecord = (httpsApp as any).captchaService.store.get(httpsCaptcha.id);
+    const httpsLogin = await httpsApp.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: {
+        username: 'admin',
+        password: httpsConfig.ADMIN_INITIAL_PASSWORD,
+        captcha_id: httpsCaptcha.id,
+        captcha_answer: httpsCaptchaRecord.text
+      }
+    });
+    expect(httpsLogin.statusCode).toBe(200);
+    expect(httpsLogin.cookies.find((c: any) => c.name === '__Host-session')).toBeDefined();
+    expect(httpsLogin.cookies.find((c: any) => c.name === 'session_id')).toBeUndefined();
+  });
 });

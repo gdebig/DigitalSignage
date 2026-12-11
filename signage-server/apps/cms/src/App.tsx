@@ -253,6 +253,21 @@ export default function App() {
           captcha_answer: captchaAnswer.trim()
         })
       });
+      // Verifikasi cookie sesi benar-benar tersimpan di browser sebelum masuk dashboard
+      // (mencegah masuk ke dashboard kosong saat browser menolak cookie Secure di http://<IP-LAN>:<PORT>)
+      try {
+        const meRes = await apiFetch('/api/v1/auth/me');
+        if (!meRes || !meRes.user) {
+          throw new Error('Cookie sesi tidak tersimpan');
+        }
+      } catch {
+        setCsrfToken(null);
+        setLoginError(
+          'Login diterima server, tetapi browser menolak menyimpan cookie sesi (umum saat mengakses CMS via HTTP pada IP LAN tanpa HTTPS). Pastikan SECURE_CONNECTION=0 dan ALLOW_INSECURE_DEV_COOKIE=true di .env lalu restart server, atau akses lewat HTTPS.'
+        );
+        fetchCaptcha();
+        return;
+      }
       setCurrentUser(res.user);
       loadDashboardData();
       if (res.user.role === 'admin') {
@@ -848,7 +863,16 @@ export default function App() {
       setUploadStatus('Unggahan berhasil!');
       loadDashboardData();
     } catch (err: any) {
-      setUploadStatus(`Error: ${err.message}`);
+      const msg = String(err?.message || 'Gagal mengunggah media');
+      if (msg.includes('Autentikasi diperlukan') || msg.includes('kedaluwarsa')) {
+        setUploadStatus(
+          `Error: ${msg} — Sesi tidak terbawa oleh browser. Silakan login ulang; jika memakai HTTP di IP LAN (tanpa HTTPS), pastikan SECURE_CONNECTION=0 dan ALLOW_INSECURE_DEV_COOKIE=true di .env lalu restart server.`
+        );
+      } else {
+        setUploadStatus(`Error: ${msg}`);
+      }
+    } finally {
+      e.target.value = '';
     }
   }
 

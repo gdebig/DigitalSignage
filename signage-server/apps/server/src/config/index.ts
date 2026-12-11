@@ -88,9 +88,12 @@ const envSchema = z.object({
   CORS_ALLOWED_ORIGINS: z.string().optional().default(''),
   // SV-06: Origin CMS eksplisit (opsional, mis. https://signage.local) untuk pemeriksaan Origin/Referer
   CMS_ORIGIN: z.string().optional().default(''),
-  // SV-06: Opt-in HTTP dev cookie lokal (hanya berlaku bila NODE_ENV=development; diabaikan di production)
+  // SV-06 / DEC-012: Opt-in cookie sesi non-Secure untuk LAN HTTP (berlaku bila NODE_ENV=development atau SECURE_CONNECTION=0; diabaikan saat SECURE_CONNECTION=1 / test)
   ALLOW_INSECURE_DEV_COOKIE: z
-    .preprocess((v) => (typeof v === 'string' ? v.toLowerCase() === 'true' : Boolean(v)), z.boolean())
+    .preprocess(
+      (v) => (typeof v === 'string' ? v.trim().toLowerCase() === 'true' || v.trim() === '1' : Boolean(v)),
+      z.boolean()
+    )
     .default(false),
   // S2-1: Hapus cadangan "semua media" secara default; hanya aktif bila di-opt-in eksplisit
   MANIFEST_FALLBACK_ALL_MEDIA: z
