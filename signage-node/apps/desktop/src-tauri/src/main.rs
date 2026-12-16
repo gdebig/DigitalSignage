@@ -4,9 +4,17 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::process::Command;
+use std::env;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
+
+fn configure_browser_stdio(cmd: &mut Command) {
+    // Redam spam log GLib/GTK/UPower internal browser di terminal kecuali SIGNAGE_BROWSER_LOGS=1
+    if env::var("SIGNAGE_BROWSER_LOGS").ok().as_deref() != Some("1") {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+}
 
 /// Meluncurkan satu peramban native sistem operasi langsung dalam mode Fullscreen
 /// (tanpa membuka jendela Kiosk WebView kedua) dengan kebijakan audio autoplay aktif.
@@ -48,6 +56,7 @@ fn launch_fullscreen_browser(target_url: &str, app_handle: tauri::AppHandle) {
             for (browser_bin, args) in candidates {
                 let mut cmd = Command::new(browser_bin);
                 cmd.args(&args);
+                configure_browser_stdio(&mut cmd);
 
                 if let Ok(mut child) = cmd.spawn() {
                     println!(
@@ -62,7 +71,10 @@ fn launch_fullscreen_browser(target_url: &str, app_handle: tauri::AppHandle) {
 
             if !launched {
                 println!("[Signage Launcher] Browser Chromium/Firefox tidak ditemukan, membuka dengan xdg-open...");
-                if let Ok(mut child) = Command::new("xdg-open").arg(&url).spawn() {
+                let mut cmd = Command::new("xdg-open");
+                cmd.arg(&url);
+                configure_browser_stdio(&mut cmd);
+                if let Ok(mut child) = cmd.spawn() {
                     let _ = child.wait();
                 }
             }
