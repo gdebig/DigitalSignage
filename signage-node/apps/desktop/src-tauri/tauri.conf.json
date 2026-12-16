@@ -10,16 +10,7 @@
     "devUrl": "http://127.0.0.1:5174"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Digital Signage Player",
-        "width": 1920,
-        "height": 1080,
-        "fullscreen": true,
-        "resizable": false,
-        "decorations": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self' custom-asset:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:5174 ws://127.0.0.1:5174; media-src 'self' custom-asset: blob:; img-src 'self' custom-asset: data: blob:;"
     }
